@@ -1000,6 +1000,8 @@ void NativeWindow::DrawHeader(const D2D1_SIZE_F& size) {
         }
     }
     if (game_profile_active_) subtitle += L" · game preset";
+    // Keep the installed build identifiable without adding another control or timer.
+    subtitle.insert(0, L"v" HARDWARESCOPE_VERSION L" · ");
     DrawTextLine(subtitle.c_str(), D2D1::RectF(68.0F, 38.0F, 420.0F, 62.0F), muted_brush_.Get(), subtitle_format_.Get());
     if (session_recorder_.Recording()) {
         DrawTextLine(L"● REC", D2D1::RectF(430.0F, 38.0F, 505.0F, 62.0F), close_hover_brush_.Get(), subtitle_format_.Get());
