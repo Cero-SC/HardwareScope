@@ -36,10 +36,12 @@ bool PrivilegedSensorCollector::Initialize(const HINSTANCE resources) noexcept {
     const auto amd = amd_provider_.Initialize(resources);
     const auto motherboard = motherboard_provider_.Initialize(resources);
     const auto memory = ddr5_provider_.Initialize(resources);
-    return amd || motherboard || memory;
+    const auto hotspot = nvidia_hotspot_provider_.InitializeHotspots(resources);
+    return amd || motherboard || memory || hotspot;
 }
 
 void PrivilegedSensorCollector::Collect(SensorSnapshot& snapshot) noexcept {
+    nvidia_hotspot_provider_.CollectHotspots(snapshot);
     motherboard_provider_.Collect(snapshot);
     ddr5_provider_.Collect(snapshot);
     if (!amd_provider_.Available()) return;
@@ -60,13 +62,15 @@ void AppendAmdZenTemperatures(SensorSnapshot& snapshot, const AmdZenTemperatures
 }
 
 void PrivilegedSensorCollector::Close() noexcept {
+    nvidia_hotspot_provider_.Close();
     amd_provider_.Close();
     ddr5_provider_.Close();
     motherboard_provider_.Close();
 }
 
 bool PrivilegedSensorCollector::Available() const noexcept {
-    return amd_provider_.Available() || ddr5_provider_.Available() || motherboard_provider_.Available();
+    return amd_provider_.Available() || ddr5_provider_.Available() || motherboard_provider_.Available()
+        || nvidia_hotspot_provider_.HotspotsAvailable();
 }
 
 } // namespace hardwarescope

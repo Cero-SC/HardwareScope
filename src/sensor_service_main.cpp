@@ -1,17 +1,20 @@
 #include "hardwarescope/privileged_sensor_collector.hpp"
 #include "hardwarescope/presentmon_fps_runner.hpp"
+#include "hardwarescope/frame_sample_bridge.hpp"
 #include "hardwarescope/sensor_bridge.hpp"
 #include "hardwarescope/service_path.hpp"
 
 #include <windows.h>
 
 #include <algorithm>
+#include <atomic>
 #include <array>
 #include <chrono>
 #include <cwchar>
 #include <memory>
 #include <new>
 #include <string_view>
+#include <thread>
 
 namespace {
 
@@ -43,7 +46,27 @@ int RunCollector(const HINSTANCE resources, HANDLE const requested_stop, const D
     hardwarescope::SensorBridgePublisher publisher;
     if (!publisher.Initialize()) return static_cast<int>(GetLastError());
     hardwarescope::PrivilegedSensorCollector collector;
+    hardwarescope::FrameSamplePublisher frame_publisher;
+    const auto frame_channel_available = frame_publisher.Initialize();
     hardwarescope::PresentMonFpsRunner fps_runner;
+    if (frame_channel_available) {
+        fps_runner.SetFrameSampleCallback([](void* const context, const hardwarescope::FrameSample& sample) noexcept {
+            static_cast<hardwarescope::FrameSamplePublisher*>(context)->Publish(sample);
+        }, &frame_publisher);
+    }
+    std::atomic<std::uint32_t> fps_target{};
+    std::atomic<std::uint32_t> fps_smoothing{500U};
+    // PresentMon process/session transitions and synchronous ETW control never
+    // delay publication of hardware snapshots on the collector loop.
+    std::jthread fps_control([&](const std::stop_token stop) noexcept {
+        while (!stop.stop_requested()) {
+            fps_runner.SetTarget(
+                fps_target.load(std::memory_order_acquire),
+                fps_smoothing.load(std::memory_order_acquire));
+            std::this_thread::sleep_for(std::chrono::milliseconds{50});
+        }
+        fps_runner.SetTarget(0U, fps_smoothing.load(std::memory_order_acquire));
+    });
     static_cast<void>(collector.Initialize(resources));
     const std::unique_ptr<hardwarescope::SensorSnapshot> snapshot(new (std::nothrow) hardwarescope::SensorSnapshot{});
     if (snapshot == nullptr) return static_cast<int>(ERROR_OUTOFMEMORY);
@@ -72,43 +95,60 @@ int RunCollector(const HINSTANCE resources, HANDLE const requested_stop, const D
         hardwarescope::CopySnapshot(*hardware, *snapshot);
         snapshot->sequence = ++sequence;
         snapshot->captured_qpc = static_cast<std::uint64_t>(before.QuadPart);
-        fps_runner.SetTarget(requested_target, requested_smoothing);
+        fps_smoothing.store(requested_smoothing, std::memory_order_release);
+        fps_target.store(requested_target, std::memory_order_release);
         const auto fps = fps_runner.Snapshot();
-        if (fps.available && snapshot->count < snapshot->sensors.size()) {
+        if (frame_channel_available) {
+            const auto statistics = hardwarescope::BuildFrameTelemetryStatistics(fps, true);
+            frame_publisher.PublishStatistics(statistics);
+        }
+        if (fps.capture_active && snapshot->count < snapshot->sensors.size()) {
             auto& sensor = snapshot->sensors[snapshot->count++];
             sensor.id = hardwarescope::kFpsSensorId;
             sensor.kind = hardwarescope::SensorKind::frame_rate;
             sensor.unit = hardwarescope::SensorUnit::frames_per_second;
-            sensor.available = true;
+            sensor.available = fps.available;
             static_cast<void>(wcsncpy_s(sensor.name.data(), sensor.name.size(), L"Frame rate", _TRUNCATE));
             static_cast<void>(wcsncpy_s(sensor.hardware.data(), sensor.hardware.size(), fps.application.data(), _TRUNCATE));
-            sensor.current = fps.frames_per_second;
-            sensor.minimum = fps.frames_per_second;
-            sensor.maximum = fps.frames_per_second;
+            if (fps.available) {
+                sensor.current = fps.frames_per_second;
+                sensor.minimum = fps.frames_per_second;
+                sensor.maximum = fps.frames_per_second;
+            }
 
-            if (fps.one_percent_low_frames_per_second != 0U && snapshot->count < snapshot->sensors.size()) {
+            if (snapshot->count < snapshot->sensors.size()) {
                 auto& low = snapshot->sensors[snapshot->count++];
                 low.id = hardwarescope::kFpsOnePercentLowSensorId;
                 low.kind = hardwarescope::SensorKind::frame_rate;
                 low.unit = hardwarescope::SensorUnit::frames_per_second;
-                low.available = true;
+                low.available = fps.available && fps.low_ready
+                    && fps.one_percent_low_frames_per_second != 0U;
                 static_cast<void>(wcsncpy_s(low.name.data(), low.name.size(), L"1% low frame rate", _TRUNCATE));
                 static_cast<void>(wcsncpy_s(low.hardware.data(), low.hardware.size(), fps.application.data(), _TRUNCATE));
-                low.current = fps.one_percent_low_frames_per_second;
-                low.minimum = fps.one_percent_low_frames_per_second;
-                low.maximum = fps.one_percent_low_frames_per_second;
+                if (low.available) {
+                    low.current = fps.one_percent_low_frames_per_second;
+                    low.minimum = fps.one_percent_low_frames_per_second;
+                    low.maximum = fps.one_percent_low_frames_per_second;
+                } else {
+                    // Negative sentinel is never rendered numerically. It lets
+                    // the client distinguish an eligible live warm-up from a
+                    // stale/unavailable capture without changing bridge ABI.
+                    low.current = fps.available && !fps.low_ready ? -1.0 : -2.0;
+                }
             }
-            if (fps.frame_time_milliseconds > 0.0 && snapshot->count < snapshot->sensors.size()) {
+            if (snapshot->count < snapshot->sensors.size()) {
                 auto& frame_time = snapshot->sensors[snapshot->count++];
                 frame_time.id = hardwarescope::kFpsFrameTimeSensorId;
                 frame_time.kind = hardwarescope::SensorKind::frame_rate;
                 frame_time.unit = hardwarescope::SensorUnit::milliseconds;
-                frame_time.available = true;
+                frame_time.available = fps.available && fps.frame_time_milliseconds > 0.0;
                 static_cast<void>(wcsncpy_s(frame_time.name.data(), frame_time.name.size(), L"Frame time", _TRUNCATE));
                 static_cast<void>(wcsncpy_s(frame_time.hardware.data(), frame_time.hardware.size(), fps.application.data(), _TRUNCATE));
-                frame_time.current = fps.frame_time_milliseconds;
-                frame_time.minimum = fps.frame_time_milliseconds;
-                frame_time.maximum = fps.frame_time_milliseconds;
+                if (frame_time.available) {
+                    frame_time.current = fps.frame_time_milliseconds;
+                    frame_time.minimum = fps.frame_time_milliseconds;
+                    frame_time.maximum = fps.frame_time_milliseconds;
+                }
             }
         }
         QueryPerformanceCounter(&after);
@@ -132,8 +172,11 @@ int RunCollector(const HINSTANCE resources, HANDLE const requested_stop, const D
             && std::chrono::steady_clock::now() - started >= std::chrono::milliseconds{maximum_runtime_ms}) break;
         if (requested_stop == nullptr) Sleep(wait_milliseconds);
     }
+    // The control thread is the sole owner of runner lifecycle transitions.
+    // Join it before collector-side teardown so Stop cannot race SetTarget.
+    fps_control.request_stop();
+    if (fps_control.joinable()) fps_control.join();
     collector.Close();
-    fps_runner.Stop();
     return 0;
 }
 

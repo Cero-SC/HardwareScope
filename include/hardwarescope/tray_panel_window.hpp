@@ -2,6 +2,7 @@
 
 #include "hardwarescope/app_settings.hpp"
 #include "hardwarescope/sensor_snapshot.hpp"
+#include "hardwarescope/ui_palette.hpp"
 
 #include <windows.h>
 
@@ -49,6 +50,7 @@ private:
     HWND window_{};
     UINT dpi_{96U};
     AppSettings settings_{};
+    UiPalette palette_{};
     SensorSnapshot snapshot_{};
     std::array<Row, 6U> rows_{};
     std::uint32_t row_count_{};

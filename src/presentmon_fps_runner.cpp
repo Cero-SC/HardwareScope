@@ -168,7 +168,7 @@ std::optional<PresentMonCsvSample> PresentMonCsvStream::Consume(
     last_selected_tick_ = now;
     const auto reset = reset_pending_;
     reset_pending_ = false;
-    return PresentMonCsvSample{milliseconds, reset, present_tick, event_qpc};
+    return PresentMonCsvSample{milliseconds, reset, present_tick, event_qpc, selected_};
 }
 
 std::uint32_t CalculateOnePercentLowFps(double* const intervals, const std::size_t count) noexcept {
@@ -191,6 +191,12 @@ PresentMonFpsRunner::~PresentMonFpsRunner() {
     Stop();
 }
 
+void PresentMonFpsRunner::SetFrameSampleCallback(
+    const FrameSampleCallback callback, void* const context) noexcept {
+    frame_sample_context_.store(context, std::memory_order_release);
+    frame_sample_callback_.store(callback, std::memory_order_release);
+}
+
 std::wstring PresentMonFpsRunner::RuntimePath() const {
     std::array<wchar_t, 32'768U> module{};
     const auto length = GetModuleFileNameW(nullptr, module.data(), static_cast<DWORD>(module.size()));
@@ -202,31 +208,29 @@ std::wstring PresentMonFpsRunner::RuntimePath() const {
 
 void PresentMonFpsRunner::SetTarget(const std::uint32_t process_id, const std::uint32_t smoothing_milliseconds) noexcept {
     smoothing_milliseconds_.store(std::clamp(smoothing_milliseconds, 250U, 1'250U), std::memory_order_release);
-    if (process_id == target_process_id_.load(std::memory_order_acquire)) {
-        if (process_id == 0U) return;
-        if (process_ != nullptr && WaitForSingleObject(process_, 0U) == WAIT_TIMEOUT) {
-            // The service calls SetTarget on its existing collection loop.
-            // Deliver partial ETW buffers instead of waiting for the default
-            // whole-second real-time flush. Never flush another session.
-            const auto now = GetTickCount64();
-            if (now >= next_flush_tick_) {
+    const auto active_target = target_process_id_.load(std::memory_order_acquire);
+    const auto child_alive = process_id == active_target && process_id != 0U && process_ != nullptr
+        && WaitForSingleObject(process_, 0U) == WAIT_TIMEOUT;
+    if (process_id == active_target) {
+        // SetTarget and Stop run on the service's dedicated FPS control thread.
+        // Name-based control assumes this is the sole production service
+        // instance; it does not establish ownership of an arbitrary collision.
+        static_cast<void>(flush_keepalive_.Poll(process_id, active_target, child_alive,
+            std::wstring_view{kSessionName}.data(), []() noexcept { return GetTickCount64(); },
+            [](const wchar_t* const session) noexcept {
                 TraceStorage storage{};
                 auto* properties = InitializeTraceStorage(storage);
-                const auto* session = std::wstring_view{kSessionName}.data();
-                const auto result = ControlTraceW(0U, session, properties, EVENT_TRACE_CONTROL_FLUSH);
-                next_flush_tick_ = GetTickCount64() + (result == ERROR_SUCCESS || result == ERROR_WMI_INSTANCE_NOT_FOUND ? 100U : 5'000U);
-            }
-            return;
-        }
-        if (GetTickCount64() < next_start_attempt_tick_) return;
+                return ControlTraceW(0U, session, properties, EVENT_TRACE_CONTROL_FLUSH);
+            }));
     }
+    if (!restart_throttle_.NeedsTransition(process_id, active_target, child_alive, GetTickCount64())) return;
     Stop();
     target_process_id_.store(process_id, std::memory_order_release);
     if (process_id != 0U) Start(process_id);
 }
 
 void PresentMonFpsRunner::Start(const std::uint32_t process_id) noexcept {
-    next_start_attempt_tick_ = GetTickCount64() + 2'000U;
+    restart_throttle_.Arm(GetTickCount64());
     const auto runtime = RuntimePath();
     if (runtime.empty() || GetFileAttributesW(runtime.c_str()) == INVALID_FILE_ATTRIBUTES) return;
     SECURITY_ATTRIBUTES attributes{sizeof(attributes), nullptr, TRUE};
@@ -260,7 +264,6 @@ void PresentMonFpsRunner::Start(const std::uint32_t process_id) noexcept {
     CloseHandle(process.hThread);
     process_ = process.hProcess;
     pipe_ = read_pipe;
-    next_start_attempt_tick_ = 0U;
     {
         const std::scoped_lock lock(mutex_);
         const auto name = ProcessName(process_id);
@@ -325,7 +328,8 @@ void PresentMonFpsRunner::ReadOutput(const std::stop_token token, const HANDLE p
             if (QueryPerformanceCounter(&receipt_qpc)) {
                 if (const auto sample = csv.Consume(line, process_id, receipt_tick,
                     static_cast<std::uint64_t>(receipt_qpc.QuadPart), static_cast<std::uint64_t>(frequency.QuadPart)))
-                    RecordInterval(sample->milliseconds, process_id, sample->new_stream, sample->present_tick_milliseconds, sample->present_qpc);
+                    RecordInterval(sample->milliseconds, process_id, sample->new_stream,
+                        sample->present_tick_milliseconds, sample->present_qpc, sample->stream_token);
             }
             pending.erase(0U, newline + 1U);
         }
@@ -335,48 +339,86 @@ void PresentMonFpsRunner::ReadOutput(const std::stop_token token, const HANDLE p
 }
 
 void PresentMonFpsRunner::RecordInterval(const double milliseconds, const std::uint32_t process_id, const bool new_stream,
-    const std::uint64_t present_tick, const std::uint64_t present_qpc) noexcept {
+    const std::uint64_t present_tick, const std::uint64_t present_qpc, const std::uint64_t stream_token) noexcept {
     if (!std::isfinite(milliseconds) || milliseconds <= 0.05 || milliseconds > kHistoryMilliseconds
         || process_id != target_process_id_.load(std::memory_order_acquire)) return;
-    const std::scoped_lock lock(mutex_);
-    // Order with the original high-resolution clock, not GetTickCount64's
-    // coarser mapped milliseconds, which can round neighboring frames backward.
-    if (!new_stream && interval_count_ != 0U && present_qpc < last_frame_qpc_) return;
-    if (new_stream) {
-        interval_first_ = interval_count_ = 0U;
-        interval_total_ = 0.0;
-        cached_one_percent_low_ = 0U;
-        cached_low_frame_qpc_ = 0U;
-        cached_low_interval_count_ = 0U;
-        last_percentile_tick_ = 0U;
+    FrameSample published{};
+    {
+        const std::scoped_lock lock(mutex_);
+        // Order with the original high-resolution clock, not GetTickCount64's
+        // coarser mapped milliseconds, which can round neighboring frames backward.
+        if (!new_stream && interval_count_ != 0U && present_qpc < last_frame_qpc_) return;
+        if (new_stream) {
+            interval_first_ = interval_count_ = 0U;
+            interval_total_ = 0.0;
+            cached_one_percent_low_ = 0U;
+            cached_low_frame_qpc_ = 0U;
+            cached_low_interval_count_ = 0U;
+            cached_low_coverage_milliseconds_ = 0U;
+            last_percentile_tick_ = 0U;
+            last_capacity_eviction_tick_ = 0U;
+            ++segment_generation_;
+            if (segment_generation_ == 0U) ++segment_generation_;
+        }
+        if (interval_count_ == intervals_.size()) {
+            interval_total_ -= intervals_[interval_first_];
+            interval_first_ = (interval_first_ + 1U) % intervals_.size();
+            --interval_count_;
+            last_capacity_eviction_tick_ = present_tick;
+        }
+        const auto insert = (interval_first_ + interval_count_) % intervals_.size();
+        intervals_[insert] = milliseconds;
+        interval_total_ += milliseconds;
+        ++interval_count_;
+        while (interval_count_ > 2U && interval_total_ - intervals_[interval_first_] >= kHistoryMilliseconds) {
+            interval_total_ -= intervals_[interval_first_];
+            interval_first_ = (interval_first_ + 1U) % intervals_.size();
+            --interval_count_;
+        }
+        last_frame_tick_ = new_stream ? present_tick : std::max(last_frame_tick_, present_tick);
+        last_frame_qpc_ = present_qpc;
+        published.interval_end_qpc = present_qpc;
+        published.duration_nanoseconds = static_cast<std::uint64_t>(std::llround(milliseconds * 1'000'000.0));
+        published.segment_generation = segment_generation_;
+        published.opaque_stream_token = stream_token;
+        published.flags = new_stream ? kFrameSampleSegmentStart : 0U;
+        published.process_id = process_id;
     }
-    if (interval_count_ == intervals_.size()) {
-        interval_total_ -= intervals_[interval_first_];
-        interval_first_ = (interval_first_ + 1U) % intervals_.size();
-        --interval_count_;
-    }
-    const auto insert = (interval_first_ + interval_count_) % intervals_.size();
-    intervals_[insert] = milliseconds;
-    interval_total_ += milliseconds;
-    ++interval_count_;
-    while (interval_count_ > 2U && interval_total_ - intervals_[interval_first_] >= kHistoryMilliseconds) {
-        interval_total_ -= intervals_[interval_first_];
-        interval_first_ = (interval_first_ + 1U) % intervals_.size();
-        --interval_count_;
-    }
-    last_frame_tick_ = new_stream ? present_tick : std::max(last_frame_tick_, present_tick);
-    last_frame_qpc_ = present_qpc;
+    const auto callback = frame_sample_callback_.load(std::memory_order_acquire);
+    if (callback != nullptr) callback(frame_sample_context_.load(std::memory_order_acquire), published);
 }
 
 PresentMonFpsReading PresentMonFpsRunner::Snapshot() const noexcept {
-    PresentMonFpsReading reading{};
-    std::size_t percentile_count{};
-    const auto now = GetTickCount64();
-    {
-        const std::scoped_lock lock(mutex_);
+    return CapturePresentMonSnapshot(mutex_, []() noexcept {
+        LARGE_INTEGER qpc{};
+        static_cast<void>(QueryPerformanceCounter(&qpc));
+        return PresentMonSnapshotTime{GetTickCount64(), static_cast<std::uint64_t>(qpc.QuadPart)};
+    }, [this](const PresentMonSnapshotTime time) noexcept {
+        PresentMonFpsReading reading{};
+        std::size_t percentile_count{};
+        const auto now = time.tick_milliseconds;
         const auto target = target_process_id_.load(std::memory_order_acquire);
+        reading.capture_active = target != 0U;
+        reading.process_id = target;
+        reading.application = application_;
+        reading.evaluation_qpc = time.qpc;
+        reading.interval_count = interval_count_;
+        reading.achieved_coverage_milliseconds = static_cast<std::uint64_t>(
+            std::llround(std::min(interval_total_, kHistoryMilliseconds)));
+        reading.segment_generation = segment_generation_;
+        reading.capacity_limited = last_capacity_eviction_tick_ != 0U
+            && now >= last_capacity_eviction_tick_ && now - last_capacity_eviction_tick_ < 60'000U;
+        reading.one_percent_tail_count = interval_count_ == 0U ? 0U : std::max<std::size_t>(1U, (interval_count_ + 99U) / 100U);
+        reading.low_ready = FrameLowReady(interval_count_, interval_total_);
+        reading.frame_qpc = last_frame_qpc_;
+        reading.frame_time_milliseconds = interval_count_ == 0U ? 0.0
+            : intervals_[(interval_first_ + interval_count_ - 1U) % intervals_.size()];
+        reading.one_percent_low_frames_per_second = cached_one_percent_low_;
+        reading.low_frame_qpc = cached_low_frame_qpc_;
+        reading.low_interval_count = cached_low_interval_count_;
+        reading.low_coverage_milliseconds = cached_low_coverage_milliseconds_;
         if (target == 0U || interval_count_ < 2U || interval_total_ <= 0.05
-            || now - last_frame_tick_ > 2'500U) return reading;
+            || !PresentMonFrameIsFresh(now, last_frame_tick_)) return reading;
 
         const auto smoothing = static_cast<double>(smoothing_milliseconds_.load(std::memory_order_acquire));
         double smoothing_total{};
@@ -391,31 +433,56 @@ PresentMonFpsReading PresentMonFpsRunner::Snapshot() const noexcept {
         reading.available = true;
         reading.frames_per_second = static_cast<std::uint32_t>(std::clamp(
             std::llround(1'000.0 * static_cast<double>(smoothing_count) / smoothing_total), 1LL, 9'999LL));
-        reading.frame_time_milliseconds = intervals_[(interval_first_ + interval_count_ - 1U) % intervals_.size()];
-        reading.frame_qpc = last_frame_qpc_;
-        reading.one_percent_low_frames_per_second = cached_one_percent_low_;
-        reading.process_id = target;
-        reading.application = application_;
-        if (last_percentile_tick_ == 0U || now - last_percentile_tick_ >= 1'000U) {
+        if (reading.low_ready && (last_percentile_tick_ == 0U || now - last_percentile_tick_ >= 1'000U)) {
             percentile_count = interval_count_;
             for (std::size_t index{}; index < percentile_count; ++index) {
                 percentile_scratch_[index] = intervals_[(interval_first_ + index) % intervals_.size()];
             }
             last_percentile_tick_ = now;
         }
-        if (percentile_count != 0U) {
+        if (reading.low_ready && percentile_count != 0U) {
             // Once per second, bounded to kMaximumIntervals. Serialize scratch
             // and result publication with stream resets, not only PID changes.
             const auto low = CalculateOnePercentLowFps(percentile_scratch_.data(), percentile_count);
             cached_one_percent_low_ = low;
             cached_low_frame_qpc_ = last_frame_qpc_;
             cached_low_interval_count_ = percentile_count;
+            cached_low_coverage_milliseconds_ = static_cast<std::uint64_t>(
+                std::llround(std::min(interval_total_, kHistoryMilliseconds)));
             reading.one_percent_low_frames_per_second = low;
         }
         reading.low_frame_qpc = cached_low_frame_qpc_;
         reading.low_interval_count = cached_low_interval_count_;
-    }
-    return reading;
+        reading.low_coverage_milliseconds = cached_low_coverage_milliseconds_;
+        return reading;
+    });
+}
+
+FrameTelemetryStatistics BuildFrameTelemetryStatistics(
+    const PresentMonFpsReading& reading, const bool channel_available) noexcept {
+    FrameTelemetryStatistics statistics{};
+    statistics.channel_available = channel_available;
+    statistics.capture_active = reading.capture_active;
+    statistics.recent_presents = reading.available;
+    statistics.low_ready = reading.low_ready;
+    statistics.capacity_limited = reading.capacity_limited;
+    statistics.frames_per_second = reading.frames_per_second;
+    statistics.one_percent_low_frames_per_second = reading.one_percent_low_frames_per_second;
+    statistics.interval_count = static_cast<std::uint32_t>(
+        std::min<std::size_t>(reading.interval_count, UINT32_MAX));
+    statistics.tail_count = static_cast<std::uint32_t>(
+        std::min<std::size_t>(reading.one_percent_tail_count, UINT32_MAX));
+    statistics.process_id = reading.process_id;
+    statistics.requested_window_milliseconds = reading.requested_window_milliseconds;
+    statistics.achieved_coverage_milliseconds = reading.achieved_coverage_milliseconds;
+    statistics.low_coverage_milliseconds = reading.low_coverage_milliseconds;
+    statistics.segment_generation = reading.segment_generation;
+    statistics.evaluation_qpc = reading.evaluation_qpc;
+    statistics.last_interval_qpc = reading.frame_qpc;
+    statistics.low_evaluation_qpc = reading.low_frame_qpc;
+    statistics.low_interval_count = static_cast<std::uint32_t>(
+        std::min<std::size_t>(reading.low_interval_count, UINT32_MAX));
+    return statistics;
 }
 
 void PresentMonFpsRunner::Stop() noexcept {
@@ -435,17 +502,19 @@ void PresentMonFpsRunner::Stop() noexcept {
     pipe_ = nullptr;
     if (process_ != nullptr) CloseHandle(process_);
     process_ = nullptr;
+    flush_keepalive_.Reset(); // Same control-thread ownership as SetTarget.
     const std::scoped_lock lock(mutex_);
     interval_first_ = 0U;
     interval_count_ = 0U;
     interval_total_ = 0.0;
     last_frame_tick_ = 0U;
     last_frame_qpc_ = 0U;
-    next_flush_tick_ = 0U;
+    last_capacity_eviction_tick_ = 0U;
     last_percentile_tick_ = 0U;
     cached_one_percent_low_ = 0U;
     cached_low_frame_qpc_ = 0U;
     cached_low_interval_count_ = 0U;
+    cached_low_coverage_milliseconds_ = 0U;
     application_ = {};
 }
 

@@ -1,11 +1,132 @@
-# Qualification progress - September 6, 2026
+# Qualification progress - September 6-16, 2026
 
-This is a scoped evidence record, not stable-release approval. Source `main`
-contains changes newer than the v2.0.14 draft. The runtime fixes below are **not
-in that draft installer** and are not installed on the developer's PC. A new
-candidate must be built and its exact bytes requalified before promotion.
+This is a scoped evidence record, not stable-release approval. The runtime
+fixes below are **not in the v2.0.14 draft installer**. A locally built 2.0.15
+app, service and updater containing the FPS-delivery fix were installed on the
+developer's PC on September 6. On September 15 the current tested Release app,
+service and updater binaries were installed in place locally, including the
+keepalive follow-up and PresentMon restart throttle fix. These local installations
+and the isolated capture test do not qualify a release: a tagged candidate's
+exact bytes and production pipeline must be requalified before promotion.
+
+On September 17, the post-Opus-audit Release app, service and updater were
+installed in place locally after the verification recorded below. The automatic
+sensor service and desktop app restarted successfully, installed hashes matched
+the tested outputs exactly, and the settings SHA-256 remained
+`A3388274FFBE23EE13C195E659DD6FF5178459160226927D304DFAFD253F21C1`.
+The previous binaries were retained in the ignored local output backup. This
+was an in-place developer refresh, not tagged-installer qualification.
 
 ## Implemented and locally checked
+
+### September 22 source candidate and scoped runtime follow-up
+
+- The frame channel is versioned as `FrameSamples.v2` and carries a producer
+  heartbeat/instance plus per-frame process identity. Read-only clients reconnect
+  a stale retained mapping, generation changes rebase cursors without unsigned
+  loss underflow, and exact double-stamped statistic endpoints prevent a metric
+  from being attributed to an earlier ring record.
+- The local frametime history is bounded at 131,072 points and reports requested
+  versus retained coverage. Producer restarts preserve same-game history with a
+  visible line break; confirmed game changes reject mixed old-game records.
+  Unavailable selected FPS fields remain visible and distinguish warm-up from
+  stopped, stale, or disconnected capture.
+- Target-FPS frame-budget guides and optional bounded per-frame recording are
+  implemented. The recording sidecars include timebase, producer/game identity,
+  exact evaluation endpoints, algorithm parameters, continuity/loss, replay-ready
+  semantics, and distinct duration/byte stop reasons. Sensor CSV remains compatible.
+- Release app, service, core tests, UI smoke and worker-probe targets compile.
+  Core, UpdaterRecovery and ReleaseEvidence pass (3/3). Deterministic coverage
+  includes producer restart, loss-only batches, mixed-game drains, 99/100/101
+  1% tail boundaries, five-minute high-FPS retention, successive recordings,
+  and duration/aggregate-byte caps.
+- Installed v2 transport and production UI boundaries now have the scoped local
+  evidence below. Exact tagged-package qualification, controlled resource work,
+  and extended real-game accuracy remain pending. Do not infer them from the
+  deterministic source tests. The earlier 15-second installed
+  baseline (app 2.81% of one core/55.3 MiB, service 0.00%/10.7 MiB, PresentMon
+  0.00%/12.2 MiB, no handle growth) did not establish a capture target and is not
+  a game benchmark.
+
+#### September 22 reviewed local installation
+
+- The reviewed install helper reported matching installed hashes and an unchanged
+  settings file. The desktop app restarted as PID 8464 and the sensor service was
+  running with automatic start. Recovery artifacts are retained at
+  `out/install-backup-20260922-203850`; the result is recorded in
+  `out/install-20260922-reviewed-result.txt`. After all checks, the settings
+  SHA-256 remained
+  `FFA2A15AE44B17CE7EED10DB74DA137041EED0DB8E93D788861D60FFC6D4BEB7`.
+- The installed production UI boundary passed against app PID 8464: the app and
+  Settings exposed no internal test hooks. The first unelevated probe could not
+  open the elevated Settings window; rerunning the same probe at matching
+  elevation passed. Evidence is retained at
+  `out/installed-ui-boundary-20260922.txt`.
+- The first read-only v2 probe attached to an already-running user game (`WowB`,
+  PID 34728), not the short-lived fixture. It observed FPS 30, producer instance
+  13779470644989596957, 39 fresh per-frame intervals, and zero transport loss.
+  The fixture exited naturally and the user's game was not stopped or changed.
+- That run's cadence verdict is invalid: the probe counted
+  `SensorSnapshot.captured_qpc`, but `SensorBridgeClient::Collect` intentionally
+  appends sensor rows without copying that field. The probe now measures distinct
+  frame-statistics evaluation QPC publications, expects the service's roughly
+  50 ms active-target cadence, and requires fresh final statistics/presentation
+  state.
+- The corrected passive probe passed against the existing `WowB` process: 23
+  fresh frame-statistics publications, FPS 59, producer instance
+  13779470644989596957, final statistics age 77 ms, 76 fresh frame intervals,
+  and zero transport loss.
+- The service was then restarted with `Restart-Service` while the app and game
+  remained running. The app stayed PID 8464; the automatic/running service became
+  PID 38104. A post-restart passive probe passed with 24 publications, FPS 54,
+  new producer instance 15418645017610948988, final statistics age 15 ms, 65
+  fresh intervals, and zero transport loss. This establishes fresh publication
+  from a new service generation without stopping the selected game; it is not a
+  long-run continuity or FPS/1% accuracy comparison.
+- A limited 15-second snapshot before the service restart measured the app at
+  4.27% of one CPU core, 75.6 MiB and zero handle growth; the service at 0.00%,
+  10.5 MiB and a one-handle increase; and PresentMon at 0.00%, 12.1 MiB and zero
+  handle growth. The production UI boundary check ran nearby, so this is not a
+  controlled idle/game benchmark or a long-run leak result.
+
+#### September 23 four-audit-fix implementation and local qualification
+
+- The four confirmed September 22 audit findings are fixed in source. PresentMon
+  snapshot tick/QPC clocks are captured under the frame-writer mutex, preventing
+  unsigned freshness underflow and making the published evaluation endpoint no
+  earlier than its included frame. Reported transport loss is reconciled with
+  later holes within and across batches without double-counting or masking an
+  unrelated future gap. A paused floating graph now explicitly resumes only when
+  its source crosses between ordinary sensor history and per-frame history, so
+  live frametime is not labeled frozen; cosmetic settings preserve pause.
+- Deterministic regressions cover the lock/clock ordering, genuinely stale data,
+  coherent and monotonic evaluation endpoints, cached-low endpoint independence,
+  later and multiple within-batch holes, loss-only and batch-tail credit, credit
+  expiry, and exact visual continuity breaks. The full warnings-as-errors Release
+  build completed and Core, UpdaterRecovery and ReleaseEvidence passed (3/3).
+  Isolated instrumented UI smoke also passed the Settings-style and preset-style
+  graph transitions. Hover timing alone was skipped because of physical pointer
+  activity; observed paint p95 was 1.201 ms, GDI handles were 47 to 48, and USER
+  handles were 23 to 23.
+- The verified local install helper reported `PASS`; evidence is retained in
+  `out/install-20260923-audit-fixes-result.txt`, with the previous local bytes in
+  `out/install-backup-20260923-123614`. The app restarted as PID 7024 and the
+  service was running with automatic start. Installed SHA-256 values were app
+  `7D40077F26F8652348E1E60071C2A0302AA0D7FCE04C1A50B4A9E69B51DDDC65`,
+  service `2C38EF208055689C81D69C6E71FD0491CAC472FEE28780F3484AA9A088F85979`,
+  and updater `8480E2A328506BB6D10243B6ADC48977464C459D8B9B90E0E723158843DF872C`.
+  The settings SHA-256 remained
+  `FFA2A15AE44B17CE7EED10DB74DA137041EED0DB8E93D788861D60FFC6D4BEB7`.
+- The elevated production boundary probe passed against PID 7024, including the
+  new message boundary: neither the packaged app nor Settings exposed internal
+  test hooks. A passive probe against the already-running `WowB` process (PID
+  31420) then passed with 23 fresh statistics publications, FPS 127, 145 fresh
+  frame intervals, zero loss, final statistics age 61 ms, and producer instance
+  12365512059534287181. It did not stop or modify the game.
+- This was a scoped local implementation/test/install follow-up, not a new Claude
+  re-audit, tagged-package qualification, long-run continuity/resource run, or
+  real-game FPS/1% accuracy comparison. The remaining qualification items below
+  stay open.
 
 - Graph history advances when the producer stops delivering snapshots. Stale
   series become unavailable and old points expire without invented samples.
@@ -122,8 +243,10 @@ Raw CSV SHA-256: `3902334023BF11342A6A81C5A6884E66904288A075E6F372E64FFD5CC09A4E
 The subsequent 22:43 isolated CS2 run fixed the delivery problem without
 weakening the 2.5-second stale-frame guard or substituting receipt time for
 presentation time. `SetTarget`, already called by the service's collection
-loop, now flushes only its own live ETW session at most once per 100 ms. There
-is no additional worker thread; failed non-startup flush requests back off to
+loop, now flushes its configured named live ETW session at most once per 100 ms.
+The fixed production name assumes a sole service instance; name-based ETW
+control does not independently establish which process owns a colliding name.
+There is no additional worker thread; failed non-startup flush requests back off to
 five seconds. No flush occurs with FPS disabled or a stopped child process.
 
 Why: the bundled [PresentMon output code](https://raw.githubusercontent.com/GameTechDev/PresentMon/v2.4.1/PresentMon/CsvOutput.cpp)
@@ -151,18 +274,168 @@ pass the capture host's QPC frequency with `-QpcFrequency` (10,000,000 here).
 The probe records the presentation/low-cache boundaries, not just rounded text,
 so comparisons do not accidentally mix different rolling windows.
 
+### September 15 review follow-up and local refresh
+
+- The service's existing collection-thread keepalive now uses a testable flush
+  controller. Core tests exercise its supplied session argument, no request with
+  FPS disabled/a changed target/a dead child, 100 ms success and missing-session
+  retries, five-second ordinary-error backoff, post-call deadlines and reset on
+  replacement. They do not independently prove the production session constant
+  or `SetTarget` integration, and do not substitute for a live ETW failure/recovery
+  test.
+- A pre-existing same-target child restart bug found in the September 15 Opus
+  audit is fixed in source: the two-second start throttle stays armed after
+  successful process creation, so a quickly exiting PresentMon child cannot be
+  relaunched on every 50 ms service collection cycle. Core tests cover the
+  deadline, repeated quick exits, live children, target changes and capture
+  disable. The fix is in the September 15 local service refresh; a live
+  repeated-exit failure test remains open.
+- The older manual `HardwareScopeNativePresentMonRunnerProbe` now compiles its
+  runner source with the same isolated-session option as the live OSD probe.
+  Neither probe is packaged or registered as a CTest.
+- A fresh Release build of the native tests, production service/updater and both
+  manual probes succeeded with warnings as errors. Core, UpdaterRecovery and
+  ReleaseEvidence CTests passed (3/3). The app, service, updater and native tests
+  were rebuilt and all three CTests passed again immediately before the local
+  refresh.
+- An elevated in-place local refresh closed the desktop app through its main
+  window, stopped the existing service, replaced only the app/service/updater
+  binaries, then restarted the automatic service and desktop app. Installed
+  SHA-256 hashes matched the tested Release outputs; the settings SHA-256 was
+  unchanged after app restart. Byte-identical backups of the previous binaries
+  and settings were retained outside source. PresentMon, PawnIO, shortcuts,
+  installer registration and public releases were not changed. This is not an
+  installer qualification run; installed version remains 2.0.15.
+- Before that refresh, read-only inspection found the previously installed app,
+  service and updater at 2.0.15, with the service running and automatic. The
+  settings file differs from the September 6 pre-upgrade backup after intervening
+  time. The byte-for-byte preservation check immediately after installation
+  remains the relevant upgrade evidence, not today's settings comparison.
+- A 15-second read-only snapshot of that pre-refresh desktop state measured app
+  CPU at 1.56% of one core, service and PresentMon CPU below the sampling
+  resolution, and handle changes of 0/+1/0 respectively. Capture target and
+  game state were not established. This is not the new-build idle/tray/game
+  resource qualification or a measurement of active 10 Hz flush cost.
+
+### September 16 product-workflow implementation
+
+- The main window now reports FPS discovery, frame warm-up, live capture and 1%
+  low warm-up states using worker-owned status rather than inferred telemetry.
+- Sensor rows and the floating graph have keyboard workflows; search supports
+  caret movement, selection, deletion and clipboard paste. The UI follows the
+  Windows high-contrast flag and protects primary numeric/legend text from
+  low-contrast custom colors.
+- Graph configuration explains same-unit and four-line rejections and preserves
+  configured sensor identities while temporarily unavailable.
+- The optional Ctrl+Shift+O overlay hotkey reports registration conflicts. The
+  first-run flow describes detected availability and a concrete first workflow.
+- Per-game overlay presets are bounded to 16 validated fixed-width records and
+  saved on a latest-value background writer. Session CSV capture uses an
+  eight-slot preallocated ring, a background writer, and 15-minute/64-MB limits;
+  recorder backpressure drops recorder snapshots instead of blocking monitoring.
+- A Claude Opus lead-software-developer audit returned `CHANGES_NEEDED`. Its
+  valid findings were remediated: asynchronous recorder failures are surfaced,
+  write/flush failures terminate capture, pending recorder rows drain on ordinary
+  stop and shutdown, failure latches cannot mask each other, system-contrast
+  palettes are cached, first-run hotkey copy is registration-aware, and overlay
+  text has a black keyline for unknown backgrounds. Game discovery now remains
+  active when FPS capture is disabled so presets can still apply. PresentMon
+  lifecycle and synchronous ETW control moved off the hardware collection loop
+  to a dedicated control thread.
+- After those audit corrections, a warnings-as-errors Release build completed.
+  Core, UpdaterRecovery and
+  ReleaseEvidence CTests passed (3/3). The interactive native UI smoke suite and
+  update-while-settings-modal smoke test also passed; UI paint p95 was 0.882 ms
+  and repeated Settings GDI/USER counts remained 47/47 and 25/25. Core tests cover readable
+  text-color fallback, profile capture/update/remove/persistence, and escaped CSV
+  output. These checks do not replace Narrator, real-game, shortcut-conflict,
+  slow-disk, installer or resource qualification.
+
+### September 23 frame-telemetry audit remediation
+
+- The five confirmed post-fix audit findings were corrected. Same-producer
+  frame-channel reconnects retain their service cursor, report genuine ring
+  overwrite loss, and do not replay already-consumed rows; a new producer still
+  rebases the cursor and invalidates cached statistics. The app-side ring also
+  rejects duplicate service sequences defensively.
+- Reported transport loss is counted immediately but no longer creates an early
+  speculative graph break. Breaks are placed on the exact following service
+  sequence holes, including batch-tail, loss-only and multiple-hole cases.
+- Sensor source, history-duration and graph-refresh changes now report history
+  invalidation and resume a paused graph, while cosmetic changes retain the
+  frozen snapshot. The common apply path covers both Settings and game presets.
+- Recorder failures remain latched until `TakeFailure()` consumes them, including
+  when another recording starts before the UI timer acknowledges the failure.
+  Statistics seqlock contention uses a bounded same-producer last-good snapshot;
+  expired or cross-producer data is never reported as fresh.
+- Warnings-as-errors Release builds passed for the core tests, production app,
+  instrumented app and UI smoke executable. The core suite passed three
+  consecutive runs. Its deterministic coverage uses an isolated named mapping
+  for reconnect identity, heartbeat recovery, invalid records, ring overwrite,
+  producer restart and statistics contention; it also checks exact graph break
+  indices, exact 28-column recorder rows, replay continuity and pending-failure
+  consumption.
+- A final independent Release `ALL_BUILD` completed successfully. CTest passed
+  3/3: Core in 1.14 seconds, UpdaterRecovery in 0.25 seconds and ReleaseEvidence
+  in 0.92 seconds. `git diff --check` was clean apart from the existing
+  `CMakeLists.txt` LF-to-CRLF notice.
+- An isolated instrumented UI smoke run used a unique test settings file and
+  passed Settings/preset source, history and refresh invalidation routes plus
+  both sensor/frametime direction changes. Paint p95 was 1.958 ms; repeated Settings
+  resource counts remained GDI 47 to 47 and USER 23 to 23. The test-owned process
+  was terminated after the suite. No installed app, service, game, production
+  settings or ETW session was started, stopped or changed.
+- No installation was performed. The already-running installed app remained PID
+  4280 with SHA-256 `7D40077F26F8652348E1E60071C2A0302AA0D7FCE04C1A50B4A9E69B51DDDC65`;
+  the production settings SHA-256 remained
+  `FFA2A15AE44B17CE7EED10DB74DA137041EED0DB8E93D788861D60FFC6D4BEB7`.
+
 ### Other open checks
 
 - Real-game capture (including CS2), swap-chain transitions, stalls and FPS/1%
   low agreement against recorded intervals; live ETW permissions and recovery.
+- Long-running service/app/game continuity, repeated producer recovery, and
+  controlled idle/tray/game CPU, memory and handle measurements.
+- Slow-storage recorder backpressure, frame-sidecar recovery and replay analysis
+  with real hitch captures.
 - Model-specific physical sensor/reference checks and multi-GPU identity.
 - Installer failure after replacement, service-start failure recovery and
   alternate install-directory permissions on disposable Windows.
 - Repeat exact-byte installation and production UI boundary checks for the next
-  candidate containing the source fixes above.
-- Aggregate production app + service + FPS process CPU/memory/handle measurements
-  with a short idle/tray/game run on the new candidate.
+  tagged/release candidate.
 - Narrator/sensor-row accessibility and simultaneous Windows-session ownership.
 
-Signing remains deferred by choice. Public stable promotion, public asset
-availability and updating the installed application are separate operations.
+Signing remains deferred by choice. Public stable promotion and public asset
+availability are separate from this local in-place refresh.
+
+## Blackwell GPU hotspot development check (2026-11-26)
+
+- Added a signed, checksum-pinned NVIDIA PawnIO module to the privileged collector;
+  only the read-only six-channel thermal operation is called on RTX 50-series
+  adapters with validated NVAPI PCI bus/slot identities. Unsupported hardware is
+  also rejected by the module's vendor/class/architecture checks.
+- The hottest valid channel is published as GPU Hot Spot temperature, with a
+  PCI-address-based sensor ID and normal graphics/OSD selection. No core or memory
+  reading is substituted. Failed/invalid reads are omitted and retry after 5 s.
+- An isolated elevated probe collected ten live RTX 5090 readings successfully:
+  78.8438–80.125 C. Local evidence: `out/hotspot-live-20261126.txt`.
+- Initial isolated test did not replace the installed app/service. Subsequent
+  user-authorized reconciliation identified the installed September 23 binaries
+  as exact SHA-256 matches for worktree `368f` (app, service and updater).
+- All modified and new source files from that worktree were preserved in this
+  checkout. Overlapping-file comparison shows only the hotspot additions, tests,
+  qualification notes and version bump to 2.0.16; the source worktree is untouched.
+- Reconciled 2.0.16 built successfully and all three CTest suites passed. The normal
+  installer exited 0. All three installed executables match the new build hashes;
+  service is automatic/running. Settings retained identical SHA-256 before/after
+  installation, and one shared desktop shortcut remains.
+- Installed-service bridge reports the RTX 5090 hotspot (46.5 C during check).
+  Visual inspection confirms the Graphics hotspot row, live/min/max values,
+  existing orange theme and Favorites interface. OSD selection was not changed.
+- Local rollback artifacts: `out/reconcile-20261126` contains the previous install,
+  settings, shortcut and both source-change snapshots. Setup log is in that folder.
+- Still required before release: independent reference-temperature comparison,
+  multi-GPU check, aggregate overhead measurement,
+  before stable promotion. Module provenance was subsequently verified against
+  official PawnIO.Modules 0.2.12; the matching release's source archive is now
+  included in `third_party/pawnio` with its checksum in THIRD_PARTY_NOTICES.md.

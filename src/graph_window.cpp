@@ -34,6 +34,22 @@ bool Contains(const RECT& rectangle, const POINT point) noexcept {
         && point.y >= rectangle.top && point.y < rectangle.bottom;
 }
 
+GraphRange FrameRange(const AppSettings& settings, const std::span<const FrameEnvelopeBucket> buckets) noexcept {
+    if (settings.osd_graph_scale_mode == GraphScaleMode::custom
+        && settings.osd_graph_custom_maximum > settings.osd_graph_custom_minimum) {
+        return {settings.osd_graph_custom_minimum, settings.osd_graph_custom_maximum};
+    }
+    if (settings.osd_graph_scale_mode == GraphScaleMode::fixed) return {0.0, 33.34};
+    double maximum = 16.67;
+    for (const auto& bucket : buckets) {
+        if (bucket.has_data) maximum = std::max(maximum, bucket.maximum_milliseconds);
+    }
+    if (settings.frame_budget_guide_enabled) {
+        maximum = std::max(maximum, FrameBudgetMilliseconds(settings.target_frames_per_second));
+    }
+    return {0.0, std::max(1.0, maximum * 1.10)};
+}
+
 } // namespace
 
 GraphWindow::~GraphWindow() {
@@ -57,7 +73,8 @@ bool GraphWindow::RegisterWindowClass() const noexcept {
 bool GraphWindow::Initialize(const HWND owner, const AppSettings& settings) noexcept {
     owner_ = owner;
     settings_ = settings;
-    history_.Configure(settings_);
+    palette_ = PaletteFor(settings_.theme, settings_.text_color_rgb, settings_.high_contrast || SystemHighContrastEnabled());
+    static_cast<void>(history_.Configure(settings_));
     view_history_seconds_ = settings_.osd_graph_history_seconds;
     dpi_ = owner_ == nullptr ? 96U : std::max(96U, GetDpiForWindow(owner_));
     RecreateFont();
@@ -89,8 +106,24 @@ bool GraphWindow::Initialize(const HWND owner, const AppSettings& settings) noex
 
 void GraphWindow::ApplySettings(const AppSettings& settings) noexcept {
     const bool font_changed = settings.interface_text_scale_percent != settings_.interface_text_scale_percent;
+    const bool used_frame_telemetry = UsesFrameTelemetry();
+    const bool will_use_frame_telemetry = frame_history_ != nullptr
+        && settings.osd_graph_sensor_count != 0U
+        && settings.osd_graph_sensor_ids[0] == kFpsFrameTimeSensorId;
+    if (history_.Paused() && used_frame_telemetry != will_use_frame_telemetry) {
+        // A paused snapshot belongs to one history domain. Explicitly resume
+        // when switching domains so live data is never labeled as frozen.
+        history_.SetPaused(false);
+        paused_frame_history_.reset();
+        frame_pause_qpc_ = 0U;
+    }
     settings_ = settings;
-    history_.Configure(settings_);
+    palette_ = PaletteFor(settings_.theme, settings_.text_color_rgb, settings_.high_contrast || SystemHighContrastEnabled());
+    const bool history_invalidated = history_.Configure(settings_);
+    if (history_invalidated) {
+        paused_frame_history_.reset();
+        frame_pause_qpc_ = 0U;
+    }
     view_history_seconds_ = std::min(view_history_seconds_, settings_.osd_graph_history_seconds);
     if (font_changed) RecreateFont();
     if (window_ == nullptr) return;
@@ -112,6 +145,33 @@ void GraphWindow::Update(const SensorSnapshot& snapshot) noexcept {
     if (!settings_.floating_graph_enabled || window_ == nullptr || !IsWindowVisible(window_)) return;
     history_.Update(snapshot, GetTickCount64());
     InvalidateRect(window_, nullptr, FALSE);
+}
+
+bool GraphWindow::UsesFrameTelemetry() const noexcept {
+    return frame_history_ != nullptr && settings_.osd_graph_sensor_count != 0U
+        && settings_.osd_graph_sensor_ids[0] == kFpsFrameTimeSensorId;
+}
+
+void GraphWindow::TogglePause() noexcept {
+    const auto paused = !history_.Paused();
+    history_.SetPaused(paused);
+    if (paused && UsesFrameTelemetry()) {
+        paused_frame_history_.reset(new (std::nothrow) FrameGraphHistory{*frame_history_});
+        LARGE_INTEGER now{};
+        QueryPerformanceCounter(&now);
+        frame_pause_qpc_ = static_cast<std::uint64_t>(now.QuadPart);
+    } else {
+        paused_frame_history_.reset();
+        frame_pause_qpc_ = 0U;
+    }
+}
+
+void GraphWindow::ClearView() noexcept {
+    history_.Clear();
+    LARGE_INTEGER now{};
+    QueryPerformanceCounter(&now);
+    frame_clear_after_qpc_ = static_cast<std::uint64_t>(now.QuadPart);
+    if (paused_frame_history_ != nullptr) paused_frame_history_->Clear();
 }
 
 void GraphWindow::CapturePlacement(AppSettings& settings) const noexcept {
@@ -160,12 +220,17 @@ LRESULT GraphWindow::WindowProcedure(const UINT message, const WPARAM wparam, co
     case WM_TIMER:
         if (wparam == kGraphAgeTimer && !IsIconic(window_)) {
             const auto now = GetTickCount64();
-            if (now >= history_.LatestTick() + 500U && history_.AdvanceTime(now))
+            if (UsesFrameTelemetry()
+                || (now >= history_.LatestTick() + 500U && history_.AdvanceTime(now)))
                 InvalidateRect(window_, nullptr, FALSE);
             return 0;
         }
         break;
     case WM_ERASEBKGND: return 1;
+    case WM_SETTINGCHANGE:
+        palette_ = PaletteFor(settings_.theme, settings_.text_color_rgb, settings_.high_contrast || SystemHighContrastEnabled());
+        InvalidateRect(window_, nullptr, FALSE);
+        return 0;
     case WM_PAINT: {
         PAINTSTRUCT paint{};
         const auto dc = BeginPaint(window_, &paint);
@@ -177,6 +242,16 @@ LRESULT GraphWindow::WindowProcedure(const UINT message, const WPARAM wparam, co
     }
     case WM_LBUTTONUP:
         HandleClick(POINT{GET_X_LPARAM(lparam), GET_Y_LPARAM(lparam)});
+        return 0;
+    case WM_KEYDOWN:
+        if (wparam == 'P' || wparam == VK_SPACE) TogglePause();
+        else if (wparam == 'R' || wparam == VK_DELETE) ClearView();
+        else if (wparam == VK_ADD || wparam == VK_OEM_PLUS)
+            view_history_seconds_ = std::max(5U, view_history_seconds_ / 2U);
+        else if (wparam == VK_SUBTRACT || wparam == VK_OEM_MINUS)
+            view_history_seconds_ = std::min(settings_.osd_graph_history_seconds, std::max(5U, view_history_seconds_ * 2U));
+        else break;
+        InvalidateRect(window_, nullptr, FALSE);
         return 0;
     case WM_DPICHANGED: {
         dpi_ = std::max(96U, static_cast<UINT>(HIWORD(wparam)));
@@ -199,9 +274,9 @@ LRESULT GraphWindow::WindowProcedure(const UINT message, const WPARAM wparam, co
 
 void GraphWindow::HandleClick(const POINT point) noexcept {
     if (Contains(ButtonRect(dpi_, 0), point)) {
-        history_.SetPaused(!history_.Paused());
+        TogglePause();
     } else if (Contains(ButtonRect(dpi_, 1), point)) {
-        history_.Clear();
+        ClearView();
     } else if (Contains(ButtonRect(dpi_, 2), point)) {
         view_history_seconds_ = std::max(5U, view_history_seconds_ / 2U);
     } else if (Contains(ButtonRect(dpi_, 3), point)) {
@@ -218,7 +293,7 @@ void GraphWindow::Render(const HDC destination, const RECT& client) noexcept {
     const auto memory = CreateCompatibleDC(destination);
     const auto bitmap = CreateCompatibleBitmap(destination, width, height);
     const auto previous_bitmap = SelectObject(memory, bitmap);
-    const auto palette = PaletteFor(settings_.theme, settings_.text_color_rgb, settings_.high_contrast);
+    const auto& palette = palette_;
     const auto background = CreateSolidBrush(WinColor(palette.background));
     const auto surface = CreateSolidBrush(WinColor(palette.surface));
     const auto line = CreateSolidBrush(WinColor(palette.line));
@@ -231,7 +306,7 @@ void GraphWindow::Render(const HDC destination, const RECT& client) noexcept {
     const auto old_font = SelectObject(memory, font_);
     SetBkMode(memory, TRANSPARENT);
     SetTextColor(memory, WinColor(palette.text));
-    std::array<const wchar_t*, 4U> labels{L"Pause", L"Reset", L"Zoom in", L"Zoom out"};
+    std::array<const wchar_t*, 4U> labels{L"Pause [P]", L"Reset [R]", L"Zoom in", L"Zoom out"};
     for (int index{}; index < static_cast<int>(labels.size()); ++index) {
         auto button = ButtonRect(dpi_, index);
         if (index == 0 && history_.Paused()) labels[0] = L"Resume";
@@ -264,28 +339,94 @@ void GraphWindow::Render(const HDC destination, const RECT& client) noexcept {
     SelectObject(memory, old_pen);
     DeleteObject(grid_pen);
 
-    auto range = history_.Range(view_history_seconds_);
+    const auto per_frame = UsesFrameTelemetry();
+    LARGE_INTEGER frame_now{};
+    QueryPerformanceCounter(&frame_now);
+    const auto render_qpc = history_.Paused() && frame_pause_qpc_ != 0U
+        ? frame_pause_qpc_ : static_cast<std::uint64_t>(frame_now.QuadPart);
+    const auto* active_frames = paused_frame_history_ != nullptr ? paused_frame_history_.get() : frame_history_;
+    if (per_frame) {
+        frame_envelope_.resize(static_cast<std::size_t>(std::max(1L, plot.right - plot.left + 1L)));
+        static_cast<void>(active_frames->BuildEnvelope(
+            view_history_seconds_, render_qpc, frame_envelope_, frame_clear_after_qpc_));
+    }
+    auto range = per_frame ? FrameRange(settings_, frame_envelope_) : history_.Range(view_history_seconds_);
     const auto span = std::max(0.001, range.maximum - range.minimum);
-    const auto view_milliseconds = static_cast<std::uint64_t>(view_history_seconds_) * 1'000ULL;
-    for (std::size_t series_index{}; series_index < history_.SeriesCount(); ++series_index) {
-        const auto& series = history_.Series(series_index);
-        if (series.count < 2U) continue;
-        const auto graph_pen = CreatePen(PS_SOLID, Scale(dpi_, static_cast<int>(settings_.osd_graph_line_thickness_px)), WinColor(settings_.osd_graph_colors_rgb[series_index]));
+    if (per_frame) {
+        if (settings_.frame_budget_guide_enabled) {
+            const auto budget = FrameBudgetMilliseconds(settings_.target_frames_per_second);
+            const bool in_range = budget >= range.minimum && budget <= range.maximum;
+            const auto normalized = std::clamp((budget - range.minimum) / span, 0.0, 1.0);
+            const auto budget_y = plot.bottom - static_cast<int>(std::llround(
+                normalized * static_cast<double>(plot.bottom - plot.top)));
+            if (in_range) {
+                const auto budget_pen = CreatePen(PS_DASH, 1, WinColor(palette.muted));
+                old_pen = SelectObject(memory, budget_pen);
+                MoveToEx(memory, plot.left, budget_y, nullptr);
+                LineTo(memory, plot.right, budget_y);
+                SelectObject(memory, old_pen);
+                DeleteObject(budget_pen);
+            }
+            wchar_t budget_label[64]{};
+            static_cast<void>(swprintf_s(budget_label, L"%u FPS budget · %.2f ms%s",
+                settings_.target_frames_per_second, budget,
+                budget > range.maximum ? L" · above scale"
+                    : budget < range.minimum ? L" · below scale" : L""));
+            const auto label_y = in_range ? budget_y
+                : budget > range.maximum ? plot.top + Scale(dpi_, 20) : plot.bottom;
+            RECT bounds{plot.left + Scale(dpi_, 4), label_y - Scale(dpi_, 20),
+                plot.right - Scale(dpi_, 4), label_y - Scale(dpi_, 2)};
+            SetTextColor(memory, WinColor(palette.muted));
+            DrawTextW(memory, budget_label, -1, &bounds, DT_SINGLELINE | DT_RIGHT | DT_VCENTER);
+        }
+        const auto graph_pen = CreatePen(PS_SOLID,
+            Scale(dpi_, static_cast<int>(settings_.osd_graph_line_thickness_px)),
+            WinColor(settings_.osd_graph_colors_rgb[0]));
         old_pen = SelectObject(memory, graph_pen);
-        const auto newest_tick = history_.LatestTick();
-        std::size_t start{};
-        while (start + 1U < series.count && newest_tick - series.Timestamp(start) > view_milliseconds) ++start;
-        for (std::size_t sample_index = start; sample_index < series.count; ++sample_index) {
-            const auto sample_tick = series.Timestamp(sample_index);
-            const auto age = newest_tick >= sample_tick ? newest_tick - sample_tick : 0U;
-            const auto x = plot.right - static_cast<int>(std::min(age, view_milliseconds) * static_cast<std::uint64_t>(plot.right - plot.left) / std::max<std::uint64_t>(1U, view_milliseconds));
-            const auto normalized = std::clamp((series.Sample(sample_index) - range.minimum) / span, 0.0, 1.0);
-            const auto y = plot.bottom - static_cast<int>(std::llround(normalized * static_cast<double>(plot.bottom - plot.top)));
-            if (sample_index == start || series.BreakBefore(sample_index)) MoveToEx(memory, x, y, nullptr);
-            else LineTo(memory, x, y);
+        bool have_previous{};
+        POINT previous{};
+        const auto value_y = [&](const double value) noexcept {
+            const auto normalized = std::clamp((value - range.minimum) / span, 0.0, 1.0);
+            return plot.bottom - static_cast<int>(std::llround(normalized * static_cast<double>(plot.bottom - plot.top)));
+        };
+        for (std::size_t index{}; index < frame_envelope_.size(); ++index) {
+            const auto& bucket = frame_envelope_[index];
+            if (!bucket.has_data) continue;
+            const auto x = plot.left + static_cast<int>(index);
+            const POINT first{x, value_y(bucket.first_milliseconds)};
+            if (have_previous && !bucket.break_before) {
+                MoveToEx(memory, previous.x, previous.y, nullptr);
+                LineTo(memory, first.x, first.y);
+            }
+            MoveToEx(memory, x, value_y(bucket.minimum_milliseconds), nullptr);
+            LineTo(memory, x, value_y(bucket.maximum_milliseconds));
+            previous = POINT{x, value_y(bucket.last_milliseconds)};
+            have_previous = true;
         }
         SelectObject(memory, old_pen);
         DeleteObject(graph_pen);
+    } else {
+        const auto view_milliseconds = static_cast<std::uint64_t>(view_history_seconds_) * 1'000ULL;
+        for (std::size_t series_index{}; series_index < history_.SeriesCount(); ++series_index) {
+            const auto& series = history_.Series(series_index);
+            if (series.count < 2U) continue;
+            const auto graph_pen = CreatePen(PS_SOLID, Scale(dpi_, static_cast<int>(settings_.osd_graph_line_thickness_px)), WinColor(settings_.osd_graph_colors_rgb[series_index]));
+            old_pen = SelectObject(memory, graph_pen);
+            const auto newest_tick = history_.LatestTick();
+            std::size_t start{};
+            while (start + 1U < series.count && newest_tick - series.Timestamp(start) > view_milliseconds) ++start;
+            for (std::size_t sample_index = start; sample_index < series.count; ++sample_index) {
+                const auto sample_tick = series.Timestamp(sample_index);
+                const auto age = newest_tick >= sample_tick ? newest_tick - sample_tick : 0U;
+                const auto x = plot.right - static_cast<int>(std::min(age, view_milliseconds) * static_cast<std::uint64_t>(plot.right - plot.left) / std::max<std::uint64_t>(1U, view_milliseconds));
+                const auto normalized = std::clamp((series.Sample(sample_index) - range.minimum) / span, 0.0, 1.0);
+                const auto y = plot.bottom - static_cast<int>(std::llround(normalized * static_cast<double>(plot.bottom - plot.top)));
+                if (sample_index == start || series.BreakBefore(sample_index)) MoveToEx(memory, x, y, nullptr);
+                else LineTo(memory, x, y);
+            }
+            SelectObject(memory, old_pen);
+            DeleteObject(graph_pen);
+        }
     }
 
     SetTextColor(memory, WinColor(palette.muted));
@@ -297,26 +438,46 @@ void GraphWindow::Render(const HDC destination, const RECT& client) noexcept {
     RECT minimum_label{plot.right + Scale(dpi_, 6), plot.bottom - Scale(dpi_, 12), width - Scale(dpi_, 6), plot.bottom + Scale(dpi_, 12)};
     DrawTextW(memory, scale, -1, &minimum_label, DT_SINGLELINE | DT_LEFT | DT_VCENTER);
     wchar_t history_label[64]{};
-    static_cast<void>(swprintf_s(history_label, L"%u seconds", view_history_seconds_));
+    if (per_frame && active_frames->RetainedCoverageMilliseconds() + 1'000U
+            < static_cast<std::uint64_t>(view_history_seconds_) * 1'000U) {
+        static_cast<void>(swprintf_s(history_label, L"Requested %u s · %.1f s retained",
+            view_history_seconds_,
+            static_cast<double>(active_frames->RetainedCoverageMilliseconds()) / 1'000.0));
+    } else {
+        static_cast<void>(swprintf_s(history_label, L"Last %u seconds · live history", view_history_seconds_));
+    }
     RECT time_label{plot.left, plot.bottom + Scale(dpi_, 7), plot.right, height - Scale(dpi_, 4)};
     DrawTextW(memory, history_label, -1, &time_label, DT_SINGLELINE | DT_CENTER | DT_TOP);
 
     const auto legend_width = std::max(1L, width / static_cast<LONG>(std::max<std::size_t>(1U, history_.SeriesCount())));
-    for (std::size_t index{}; index < history_.SeriesCount(); ++index) {
+    if (per_frame) {
+        wchar_t value[64]{};
+        static_cast<void>(swprintf_s(value, L"Frame time  %.1f ms", active_frames->LatestMilliseconds()));
+        std::wstring legend{value};
+        legend += L"  ·  ";
+        legend += active_frames->StatusText(render_qpc);
+        SetTextColor(memory, WinColor(ReadableTextColor(
+            settings_.osd_graph_colors_rgb[0], palette.background, palette.text)));
+        RECT legend_bounds{Scale(dpi_, 8), Scale(dpi_, 52), width - Scale(dpi_, 8), Scale(dpi_, 78)};
+        DrawTextW(memory, legend.c_str(), static_cast<int>(legend.size()), &legend_bounds,
+            DT_SINGLELINE | DT_LEFT | DT_VCENTER | DT_END_ELLIPSIS);
+    }
+    for (std::size_t index{}; !per_frame && index < history_.SeriesCount(); ++index) {
         const auto& series = history_.Series(index);
         if (!series.available) continue;
         std::wstring legend = series.name.data();
         wchar_t value[64]{};
         static_cast<void>(swprintf_s(value, L"  %.1f %s", series.current, GraphUnitSuffix(series.unit)));
         legend += value;
-        SetTextColor(memory, WinColor(settings_.osd_graph_colors_rgb[index]));
+        SetTextColor(memory, WinColor(ReadableTextColor(
+            settings_.osd_graph_colors_rgb[index], palette.background, palette.text)));
         RECT legend_bounds{static_cast<LONG>(index) * legend_width + Scale(dpi_, 8), Scale(dpi_, 52), static_cast<LONG>(index + 1U) * legend_width - Scale(dpi_, 6), Scale(dpi_, 78)};
         DrawTextW(memory, legend.c_str(), static_cast<int>(legend.size()), &legend_bounds, DT_SINGLELINE | DT_LEFT | DT_VCENTER | DT_END_ELLIPSIS);
     }
     if (history_.Paused()) {
-        SetTextColor(memory, WinColor(palette.accent));
+        SetTextColor(memory, WinColor(ReadableTextColor(palette.accent, palette.surface, palette.text)));
         RECT paused{width - Scale(dpi_, 130), Scale(dpi_, 8), width - Scale(dpi_, 12), Scale(dpi_, 38)};
-        DrawTextW(memory, L"PAUSED", -1, &paused, DT_SINGLELINE | DT_RIGHT | DT_VCENTER);
+        DrawTextW(memory, L"PAUSED · view frozen", -1, &paused, DT_SINGLELINE | DT_RIGHT | DT_VCENTER);
     }
 
     SelectObject(memory, old_font);

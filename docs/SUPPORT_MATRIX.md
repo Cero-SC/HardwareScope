@@ -25,7 +25,9 @@ reads is intentionally held until the next measurement attempt.
 FPS streams are selected using bounded recent present counts with hysteresis and
 a cessation fallback. Switching streams resets statistics. Valid long intervals
 up to the 60-second history length are retained; larger intervals are treated as
-capture discontinuities. These are presentation FPS, not a promise of displayed
+capture discontinuities. The requested statistics window and achieved retained
+coverage are distinct; capacity-limited coverage is reported rather than called
+a full minute. These are presentation FPS, not a promise of displayed
 or generated frames. Production parsing uses PresentMon's raw `TimeInQPC`
 presentation timestamp to reject buffered rows older than 2.5 seconds, rather
 than treating pipe arrival as a fresh frame. Deterministic freshness tests and

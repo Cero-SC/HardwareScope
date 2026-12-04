@@ -8,6 +8,11 @@ constexpr int kCommandExit = 1'003;
 constexpr int kCommandSettings = 1'004;
 constexpr int kCommandInstallUpdate = 1'005;
 constexpr int kCommandResetMinMax = 1'006;
+constexpr int kOsdVisibilityHotkey = 1'007;
+constexpr int kCommandToggleRecording = 1'008;
+constexpr int kCommandOpenRecordings = 1'009;
+constexpr int kCommandSaveGameProfile = 1'010;
+constexpr int kCommandRemoveGameProfile = 1'011;
 constexpr int kSettingsCheckUpdatesCommand = 3;
 constexpr int kSettingsExportCommand = 4;
 constexpr int kSettingsImportCommand = 5;
@@ -41,5 +46,6 @@ constexpr unsigned int kToggleTrayPanelTestMessage = 0x8000U + 78U;
 constexpr unsigned int kQueryTrayPanelVisibleMessage = 0x8000U + 79U;
 constexpr unsigned int kQueryUpdatePromptChoicesMessage = 0x8000U + 80U;
 constexpr unsigned int kQueryUpdatePromptSelectionMessage = 0x8000U + 81U;
+constexpr unsigned int kConfigurePausedFrameGraphTestMessage = 0x8000U + 82U;
 
 } // namespace hardwarescope

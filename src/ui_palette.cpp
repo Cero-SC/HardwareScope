@@ -1,7 +1,29 @@
 #include "hardwarescope/ui_palette.hpp"
 
+#include <windows.h>
+
+#include <algorithm>
+#include <cmath>
+
 namespace hardwarescope {
 namespace {
+
+double LinearChannel(const std::uint32_t channel) noexcept {
+    const auto value = static_cast<double>(channel & 0xFFU) / 255.0;
+    return value <= 0.04045 ? value / 12.92 : std::pow((value + 0.055) / 1.055, 2.4);
+}
+
+double Luminance(const std::uint32_t rgb) noexcept {
+    return 0.2126 * LinearChannel(rgb >> 16U)
+        + 0.7152 * LinearChannel(rgb >> 8U)
+        + 0.0722 * LinearChannel(rgb);
+}
+
+double ContrastRatio(const std::uint32_t first, const std::uint32_t second) noexcept {
+    const auto light = std::max(Luminance(first), Luminance(second));
+    const auto dark = std::min(Luminance(first), Luminance(second));
+    return (light + 0.05) / (dark + 0.05);
+}
 
 constexpr std::uint32_t Blend(const std::uint32_t foreground, const std::uint32_t background, const std::uint32_t foreground_percent) noexcept {
     const auto channel = [&](const unsigned shift) {
@@ -20,6 +42,23 @@ constexpr std::uint32_t ContrastText(const std::uint32_t color) noexcept {
 }
 
 } // namespace
+
+std::uint32_t ReadableTextColor(
+    const std::uint32_t requested_rgb,
+    const std::uint32_t background_rgb,
+    const std::uint32_t fallback_rgb) noexcept {
+    const auto requested = requested_rgb & 0xFFFFFFU;
+    return ContrastRatio(requested, background_rgb & 0xFFFFFFU) >= 4.5
+        ? requested
+        : fallback_rgb & 0xFFFFFFU;
+}
+
+bool SystemHighContrastEnabled() noexcept {
+    HIGHCONTRASTW contrast{};
+    contrast.cbSize = sizeof(contrast);
+    return SystemParametersInfoW(SPI_GETHIGHCONTRAST, sizeof(contrast), &contrast, 0U) != FALSE
+        && (contrast.dwFlags & HCF_HIGHCONTRASTON) != 0U;
+}
 
 UiPalette PaletteFor(const Theme theme, const std::uint32_t accent_rgb, const bool high_contrast) noexcept {
     const auto accent = accent_rgb & 0xFFFFFFU;

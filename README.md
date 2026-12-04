@@ -43,13 +43,28 @@ roles and release controls, and the [privacy policy](PRIVACY.md).
 - Portable settings import and export with format validation
 - A lightweight first-run setup with recommended or customizable configuration
 - Standard, large, and extra-large interface text plus an optional high-contrast palette
-- Keyboard shortcuts: `Ctrl+F` searches sensors, `Ctrl+,` opens Settings, and `Esc` clears search
+- Keyboard sensor workflow: arrow keys navigate, `F` toggles a Favorite, Space
+  toggles OSD membership, `Ctrl+F` searches with normal editing/paste, and
+  `Ctrl+,` opens Settings
+- Optional global `Ctrl+Shift+O` overlay shortcut, with shortcut-conflict reporting
 - Independent, game-only FPS capture and display settings
-- Rolling 1% low FPS calculated from the slowest recent PresentMon frame times
+- Rolling 1% low FPS targeting a 60-second window, calculated from the slowest
+  eligible PresentMon frame intervals, with explicit sample-count/five-second
+  warm-up gates and honest achieved-coverage reporting when capacity is shorter
+- RTSS-style per-frame OSD frametime graph with hitch-preserving min/max
+  downsampling and honest waiting, stale, capture-gap, and capacity states
+- Optional target-FPS frame-budget guides in both frametime graph surfaces,
+  including explicit above/below-scale labels instead of clamped positions
+- Explicit FPS states for game discovery, capture warm-up, live capture, and 1% low warm-up
 - HWiNFO-style live graphs in the OSD or a detachable resizable window, with up
   to four same-unit sensor lines, fixed/adaptive/custom scales, grid and value
   labels, 5-second to 5-minute history, independent refresh, colors, thickness,
   pause/reset, zoom, and saved window placement
+- A grouped Gaming setup showing the selected game, active preset, capture and
+  recording state, plus persistent per-game overlay/target-FPS presets
+- Opt-in, local CSV session recordings, bounded to 15 minutes or 64 MB and
+  written on a background thread under Documents\HardwareScope Sessions; an
+  optional versioned per-frame sidecar records hitch/replay context and loss
 - Minimize-to-tray behavior, startup options, and single-instance enforcement
 - Verified GitHub updates with installer size and SHA-256 validation
 - Statically linked MSVC runtime; no separate Visual C++ redistributable needed

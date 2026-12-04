@@ -43,7 +43,7 @@ enum EasyTemperature : std::uint32_t {
 };
 
 struct AppSettings final {
-    static constexpr std::uint32_t kSchemaVersion = 7U;
+    static constexpr std::uint32_t kSchemaVersion = 9U;
     static constexpr std::size_t kMaximumPinnedSensors = 64U;
     static constexpr std::size_t kMaximumFavoriteSensors = 64U;
     static constexpr std::size_t kMaximumGraphSensors = 4U;
@@ -73,6 +73,7 @@ struct AppSettings final {
     std::uint32_t reset_min_max_interval_minutes{};
 
     bool show_osd{true};
+    bool osd_hotkey_enabled{true};
     OsdPosition osd_position{OsdPosition::top_left};
     OsdLayout osd_layout{OsdLayout::vertical};
     std::uint32_t osd_opacity_percent{100U};
@@ -94,6 +95,9 @@ struct AppSettings final {
     std::uint32_t fps_color_rgb{0x52E0D4U};
     std::uint32_t fps_scale_percent{100U};
     bool fps_one_percent_low_enabled{true};
+    bool frame_budget_guide_enabled{};
+    std::uint32_t target_frames_per_second{60U};
+    bool record_frame_samples{};
 
     bool osd_graph_enabled{};
     std::uint64_t osd_graph_sensor_id{3U};

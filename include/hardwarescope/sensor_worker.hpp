@@ -1,6 +1,7 @@
 #pragma once
 
 #include "hardwarescope/amd_gpu_provider.hpp"
+#include "hardwarescope/frame_sample_bridge.hpp"
 #include "hardwarescope/nvidia_gpu_provider.hpp"
 #include "hardwarescope/privileged_sensor_collector.hpp"
 #include "hardwarescope/sensor_bridge.hpp"
@@ -15,6 +16,7 @@
 #include <thread>
 #include <mutex>
 #include <condition_variable>
+#include <array>
 
 namespace hardwarescope {
 
@@ -32,6 +34,28 @@ enum class PrivilegedSensorStatus : std::uint8_t {
     unavailable,
 };
 
+enum class FpsCaptureState : std::uint8_t {
+    disabled,
+    looking_for_game,
+    waiting_for_frames,
+    live,
+};
+
+struct MonitoringStatus final {
+    FpsCaptureState fps{FpsCaptureState::disabled};
+    std::uint32_t game_process_id{};
+    std::array<wchar_t, 64U> game_application{};
+};
+
+[[nodiscard]] constexpr FpsCaptureState DeriveFpsCaptureState(
+    const bool enabled,
+    const std::uint32_t game_process_id,
+    const bool frame_rate_available) noexcept {
+    return !enabled ? FpsCaptureState::disabled
+        : game_process_id == 0U ? FpsCaptureState::looking_for_game
+        : frame_rate_available ? FpsCaptureState::live : FpsCaptureState::waiting_for_frames;
+}
+
 [[nodiscard]] std::chrono::milliseconds SelectSensorPublishInterval(
     std::chrono::milliseconds hardware_interval,
     std::uint32_t fps_refresh_interval_ms,
@@ -46,7 +70,8 @@ public:
         SnapshotPublishedCallback callback,
         void* context,
         SensorWorkerMode mode = SensorWorkerMode::synthetic,
-        HINSTANCE resources = nullptr) noexcept;
+        HINSTANCE resources = nullptr,
+        FrameSampleStore* frame_sample_store = nullptr) noexcept;
     ~SensorWorker();
 
     SensorWorker(const SensorWorker&) = delete;
@@ -62,6 +87,7 @@ public:
     void Stop() noexcept;
     [[nodiscard]] bool Running() const noexcept;
     [[nodiscard]] PrivilegedSensorStatus PrivilegedStatus() const noexcept;
+    [[nodiscard]] MonitoringStatus Status() const noexcept;
 
 private:
     struct Workspace;
@@ -90,6 +116,8 @@ private:
     NvidiaGpuProvider nvidia_provider_{};
     PrivilegedSensorCollector privileged_collector_{};
     SensorBridgeClient privileged_bridge_{};
+    FrameSampleBridgeClient frame_bridge_{};
+    FrameSampleStore* frame_sample_store_{};
     SystemPerformanceProvider system_provider_{};
     StorageTemperatureProvider storage_provider_{};
     std::array<HistoryEntry, kMaxSensors> history_{};
@@ -109,6 +137,8 @@ private:
     std::condition_variable_any configuration_wake_;
     Configuration configuration_;
     std::unique_ptr<Workspace> workspace_;
+    mutable std::mutex status_mutex_;
+    MonitoringStatus status_{};
 };
 
 } // namespace hardwarescope

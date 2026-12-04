@@ -33,7 +33,7 @@ std::uint64_t GraphSeries::Timestamp(const std::size_t chronological_index) cons
     return timestamps_milliseconds[(first + chronological_index) % timestamps_milliseconds.size()];
 }
 
-void GraphHistory::Configure(const AppSettings& settings) noexcept {
+bool GraphHistory::Configure(const AppSettings& settings) noexcept {
     const auto next_count = std::min<std::size_t>(settings.osd_graph_sensor_count, configured_ids_.size());
     bool sources_changed = next_count != series_count_;
     for (std::size_t index{}; index < configured_ids_.size(); ++index) {
@@ -53,8 +53,13 @@ void GraphHistory::Configure(const AppSettings& settings) noexcept {
     scale_mode_ = settings.osd_graph_scale_mode;
     custom_minimum_ = settings.osd_graph_custom_minimum;
     custom_maximum_ = settings.osd_graph_custom_maximum;
-    if (sources_changed || timing_changed) Clear();
+    const bool history_invalidated = sources_changed || timing_changed;
+    if (history_invalidated) {
+        Clear();
+        paused_ = false;
+    }
     if (sources_changed || timing_changed || scale_changed) adaptive_initialized_ = false;
+    return history_invalidated;
 }
 
 bool GraphHistory::AdvanceTime(const std::uint64_t tick_milliseconds) noexcept {

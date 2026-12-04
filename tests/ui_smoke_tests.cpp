@@ -25,6 +25,28 @@ struct MonitorCollection final {
     std::size_t count{};
 };
 
+struct ChildTextSearch final {
+    const wchar_t* text{};
+    bool found{};
+};
+
+BOOL CALLBACK FindChildText(const HWND window, const LPARAM context) noexcept {
+    auto& search = *reinterpret_cast<ChildTextSearch*>(context);
+    std::array<wchar_t, 512U> text{};
+    static_cast<void>(GetWindowTextW(window, text.data(), static_cast<int>(text.size())));
+    if (std::wstring_view{text.data()} == search.text) {
+        search.found = true;
+        return FALSE;
+    }
+    return TRUE;
+}
+
+bool HasChildText(const HWND parent, const wchar_t* const text) noexcept {
+    ChildTextSearch search{text};
+    static_cast<void>(EnumChildWindows(parent, &FindChildText, reinterpret_cast<LPARAM>(&search)));
+    return search.found;
+}
+
 BOOL CALLBACK CollectMonitor(const HMONITOR monitor, HDC, LPRECT, const LPARAM context) noexcept {
     auto& collection = *reinterpret_cast<MonitorCollection*>(context);
     if (collection.count >= collection.work_areas.size()) return TRUE;
@@ -169,6 +191,7 @@ int wmain(const int argument_count, wchar_t** arguments) {
             hardwarescope::kConfigureFloatingGraphTestMessage,
             hardwarescope::kToggleTrayPanelTestMessage,
             hardwarescope::kQueryTrayPanelVisibleMessage,
+            hardwarescope::kConfigurePausedFrameGraphTestMessage,
         };
         for (const auto message : hook_messages) {
             if (SendMessageW(window, message, 144U, 0U) != 0) {
@@ -428,12 +451,76 @@ int wmain(const int argument_count, wchar_t** arguments) {
     }
     InvalidateRect(graph_window, nullptr, FALSE);
     UpdateWindow(graph_window);
+
+    static_cast<void>(SendMessageW(graph_window, WM_KEYDOWN, 'P', 0U));
+    if (SendMessageW(window, hardwarescope::kConfigurePausedFrameGraphTestMessage, 0U, 0U) != 1
+        || SendMessageW(window, hardwarescope::kConfigurePausedFrameGraphTestMessage, 4U, 0U) != 1) {
+        std::cerr << "FAIL: unrelated cosmetic settings unexpectedly resumed the paused graph\n";
+        return 1;
+    }
+    if (SendMessageW(window, hardwarescope::kConfigurePausedFrameGraphTestMessage, 0U, 0U) != 1
+        || SendMessageW(window, hardwarescope::kConfigurePausedFrameGraphTestMessage, 1U, 0U) != 1) {
+        std::cerr << "FAIL: Settings frametime source change did not explicitly resume a paused sensor graph\n";
+        return 1;
+    }
+    static_cast<void>(SendMessageW(graph_window, WM_TIMER, 0x48534741U, 0U));
+    UpdateWindow(graph_window);
+    if (SendMessageW(window, hardwarescope::kConfigurePausedFrameGraphTestMessage, 0U, 0U) != 0) {
+        std::cerr << "FAIL: Settings source change resumed live frametime data with a frozen label\n";
+        return 1;
+    }
+
+    if (SendMessageW(window, hardwarescope::kConfigureFloatingGraphTestMessage, 1U, 0U) != 1) {
+        std::cerr << "FAIL: floating graph could not restore a generic source for preset validation\n";
+        return 1;
+    }
+    static_cast<void>(SendMessageW(graph_window, WM_KEYDOWN, 'P', 0U));
+    if (SendMessageW(window, hardwarescope::kConfigurePausedFrameGraphTestMessage, 0U, 0U) != 1
+        || SendMessageW(window, hardwarescope::kConfigurePausedFrameGraphTestMessage, 2U, 0U) != 1) {
+        std::cerr << "FAIL: game-preset frametime source change did not explicitly resume a paused sensor graph\n";
+        return 1;
+    }
+    static_cast<void>(SendMessageW(graph_window, WM_TIMER, 0x48534741U, 0U));
+    UpdateWindow(graph_window);
+    if (SendMessageW(window, hardwarescope::kConfigurePausedFrameGraphTestMessage, 0U, 0U) != 0) {
+        std::cerr << "FAIL: preset source change resumed live frametime data with a frozen label\n";
+        return 1;
+    }
+    static_cast<void>(SendMessageW(graph_window, WM_KEYDOWN, 'P', 0U));
+    if (SendMessageW(window, hardwarescope::kConfigureFloatingGraphTestMessage, 1U, 0U) != 1
+        || SendMessageW(window, hardwarescope::kConfigurePausedFrameGraphTestMessage, 3U, 0U) != 1
+        || SendMessageW(window, hardwarescope::kConfigurePausedFrameGraphTestMessage, 0U, 0U) != 0) {
+        std::cerr << "FAIL: frametime-to-sensor source change did not explicitly resume the paused graph\n";
+        return 1;
+    }
+
+    const auto verify_paused_invalidation = [&](const WPARAM mode, const char* const failure) {
+        if (SendMessageW(window, hardwarescope::kConfigureFloatingGraphTestMessage, 1U, 0U) != 1)
+            return false;
+        if (SendMessageW(window, hardwarescope::kConfigurePausedFrameGraphTestMessage, 0U, 0U) != 0)
+            return false;
+        static_cast<void>(SendMessageW(graph_window, WM_KEYDOWN, 'P', 0U));
+        return SendMessageW(window, hardwarescope::kConfigurePausedFrameGraphTestMessage, 0U, 0U) == 1
+            && SendMessageW(window, hardwarescope::kConfigurePausedFrameGraphTestMessage, mode, 0U) == 1
+            && SendMessageW(window, hardwarescope::kConfigurePausedFrameGraphTestMessage, 0U, 0U) == 0
+            ? true : (std::cerr << failure << '\n', false);
+    };
+    if (!verify_paused_invalidation(5U, "FAIL: Settings sensor-source invalidation retained pause")
+        || !verify_paused_invalidation(6U, "FAIL: Settings history-duration invalidation retained pause")
+        || !verify_paused_invalidation(7U, "FAIL: Settings refresh-interval invalidation retained pause")
+        || !verify_paused_invalidation(8U, "FAIL: preset sensor-source invalidation retained pause")
+        || !verify_paused_invalidation(9U, "FAIL: preset history-duration invalidation retained pause")
+        || !verify_paused_invalidation(10U, "FAIL: preset refresh-interval invalidation retained pause")) {
+        return 1;
+    }
+    static_cast<void>(SendMessageW(window,
+        hardwarescope::kConfigurePausedFrameGraphTestMessage, 3U, 0U));
     static_cast<void>(SendMessageW(window, hardwarescope::kConfigureFloatingGraphTestMessage, 0U, 0U));
     if (IsWindowVisible(graph_window)) {
         std::cerr << "FAIL: disabling the detachable graph window did not hide it\n";
         return 1;
     }
-    std::cout << "OK: detachable native graph window opens, paints, sizes, and hides\n";
+    std::cout << "OK: detachable graph resumes invalidated paused history across settings and presets\n";
 
     if (SendMessageW(window, hardwarescope::kRestoreTrayIconTestMessage, 0U, 0U) != 1
         || SendMessageW(window, hardwarescope::kQueryTrayIconAddedMessage, 0U, 0U) != 1) {
@@ -525,6 +612,12 @@ int wmain(const int argument_count, wchar_t** arguments) {
         std::cerr << "FAIL: Monitoring tab did not expose the Additional OSD Sensors list (tab="
                   << TabCtrl_GetCurSel(tabs) << ", list=" << sensor_list
                   << ", visible=" << (sensor_list != nullptr && IsWindowVisible(sensor_list)) << ")\n";
+        return 1;
+    }
+    if (!HasChildText(settings, L"GAME SETUP")
+        || !HasChildText(settings, L"Open recordings")
+        || !HasChildText(settings, L"Record per-frame hitch data")) {
+        std::cerr << "FAIL: Gaming settings do not expose game context and recording controls\n";
         return 1;
     }
     RECT default_client{};

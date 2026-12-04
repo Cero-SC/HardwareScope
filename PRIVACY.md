@@ -4,6 +4,16 @@ HardwareScope does not include analytics, advertising, crash reporting, user
 accounts, or telemetry collection. Sensor readings, settings, and on-screen
 display data remain on the local computer.
 
+If the user starts a session recording, HardwareScope writes available sensor
+names, hardware names, values, and relative timestamps to a local CSV file in
+**Documents\HardwareScope Sessions**. If the separate per-frame option is
+enabled, the same session also writes a versioned CSV sidecar containing frame
+timings, local process/application identity, capture context and explicit loss,
+plus a small metadata sidecar. The aggregate session stops after 15 minutes or
+64 MB. The tray can also save a local per-game overlay preset containing the
+detected executable name and display configuration. None of these files is
+uploaded by the app.
+
 This program will not transfer any information to other networked systems
 unless specifically requested by the user or the person installing or
 operating it.

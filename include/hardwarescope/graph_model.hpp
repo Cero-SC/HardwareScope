@@ -38,7 +38,7 @@ class GraphHistory final {
 public:
     static constexpr std::size_t kMaximumSeries = AppSettings::kMaximumGraphSensors;
 
-    void Configure(const AppSettings& settings) noexcept;
+    bool Configure(const AppSettings& settings) noexcept;
     void Update(const SensorSnapshot& snapshot, std::uint64_t tick_milliseconds) noexcept;
     // Ages existing history without inventing a sensor sample during an outage.
     [[nodiscard]] bool AdvanceTime(std::uint64_t tick_milliseconds) noexcept;

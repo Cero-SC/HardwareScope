@@ -1,4 +1,5 @@
 #include "hardwarescope/app_settings.hpp"
+#include "hardwarescope/sensor_snapshot.hpp"
 
 #include <windows.h>
 #include <shlobj.h>
@@ -141,6 +142,7 @@ void AppSettings::Normalize() noexcept {
     fps_scale_percent = std::clamp(fps_scale_percent, 50U, 300U);
     fps_refresh_interval_ms = std::clamp(fps_refresh_interval_ms, 50U, 500U);
     fps_smoothing_interval_ms = std::clamp(fps_smoothing_interval_ms, 250U, 1'250U);
+    target_frames_per_second = std::clamp(target_frames_per_second, 15U, 1'000U);
     if (osd_graph_sensor_id == 0U) osd_graph_sensor_id = 3U;
     osd_graph_sensor_count = std::min<std::uint32_t>(
         osd_graph_sensor_count,
@@ -161,6 +163,12 @@ void AppSettings::Normalize() noexcept {
     osd_graph_sensor_count = unique_graph_sensors;
     if (osd_graph_sensor_count == 0U) {
         osd_graph_sensor_ids[0] = osd_graph_sensor_id;
+        osd_graph_sensor_count = 1U;
+    }
+    if (std::find(osd_graph_sensor_ids.begin(),
+            osd_graph_sensor_ids.begin() + osd_graph_sensor_count,
+            kFpsFrameTimeSensorId) != osd_graph_sensor_ids.begin() + osd_graph_sensor_count) {
+        osd_graph_sensor_ids = {kFpsFrameTimeSensorId, 0U, 0U, 0U};
         osd_graph_sensor_count = 1U;
     }
     osd_graph_sensor_id = osd_graph_sensor_ids[0];
@@ -281,6 +289,7 @@ bool SettingsStore::Load(AppSettings& destination) const noexcept {
         loaded.reset_min_max_on_game_launch = BooleanValue(values, "reset_min_max_on_game_launch", loaded.reset_min_max_on_game_launch);
         loaded.reset_min_max_interval_minutes = IntegerValue(values, "reset_min_max_interval_minutes", loaded.reset_min_max_interval_minutes);
         loaded.show_osd = BooleanValue(values, "show_osd", loaded.show_osd);
+        loaded.osd_hotkey_enabled = BooleanValue(values, "osd_hotkey_enabled", loaded.osd_hotkey_enabled);
         loaded.osd_position = EnumValue(values, "osd_position", loaded.osd_position, 3U);
         loaded.osd_layout = EnumValue(values, "osd_layout", loaded.osd_layout, 1U);
         loaded.osd_opacity_percent = IntegerValue(values, "osd_opacity_percent", loaded.osd_opacity_percent);
@@ -299,6 +308,9 @@ bool SettingsStore::Load(AppSettings& destination) const noexcept {
         loaded.fps_color_rgb = IntegerValue(values, "fps_color_rgb", loaded.fps_color_rgb, 16);
         loaded.fps_scale_percent = IntegerValue(values, "fps_scale_percent", loaded.fps_scale_percent);
         loaded.fps_one_percent_low_enabled = BooleanValue(values, "fps_one_percent_low_enabled", loaded.fps_one_percent_low_enabled);
+        loaded.frame_budget_guide_enabled = BooleanValue(values, "frame_budget_guide_enabled", loaded.frame_budget_guide_enabled);
+        loaded.target_frames_per_second = IntegerValue(values, "target_frames_per_second", loaded.target_frames_per_second);
+        loaded.record_frame_samples = BooleanValue(values, "record_frame_samples", loaded.record_frame_samples);
         loaded.osd_graph_enabled = BooleanValue(values, "osd_graph_enabled", loaded.osd_graph_enabled);
         loaded.osd_graph_sensor_id = IntegerValue<std::uint64_t>(values, "osd_graph_sensor_id", loaded.osd_graph_sensor_id);
         loaded.osd_graph_sensor_ids = ParseSensorIds<AppSettings::kMaximumGraphSensors>(
@@ -382,6 +394,7 @@ bool SettingsStore::Save(const AppSettings& settings) const noexcept {
         WriteBoolean(stream, "reset_min_max_on_game_launch", normalized.reset_min_max_on_game_launch);
         stream << "reset_min_max_interval_minutes=" << normalized.reset_min_max_interval_minutes << '\n';
         WriteBoolean(stream, "show_osd", normalized.show_osd);
+        WriteBoolean(stream, "osd_hotkey_enabled", normalized.osd_hotkey_enabled);
         stream << "osd_position=" << static_cast<unsigned>(normalized.osd_position) << '\n';
         stream << "osd_layout=" << static_cast<unsigned>(normalized.osd_layout) << '\n';
         stream << "osd_opacity_percent=" << normalized.osd_opacity_percent << '\n';
@@ -400,6 +413,9 @@ bool SettingsStore::Save(const AppSettings& settings) const noexcept {
         stream << "fps_color_rgb=" << std::uppercase << std::hex << std::setw(6) << std::setfill('0') << normalized.fps_color_rgb << std::dec << '\n';
         stream << "fps_scale_percent=" << normalized.fps_scale_percent << '\n';
         WriteBoolean(stream, "fps_one_percent_low_enabled", normalized.fps_one_percent_low_enabled);
+        WriteBoolean(stream, "frame_budget_guide_enabled", normalized.frame_budget_guide_enabled);
+        stream << "target_frames_per_second=" << normalized.target_frames_per_second << '\n';
+        WriteBoolean(stream, "record_frame_samples", normalized.record_frame_samples);
         WriteBoolean(stream, "osd_graph_enabled", normalized.osd_graph_enabled);
         stream << "osd_graph_sensor_id=" << normalized.osd_graph_sensor_id << '\n';
         stream << "osd_graph_sensor_ids=";
@@ -494,7 +510,7 @@ void AsyncSettingsWriter::Run(const std::stop_token stop) {
         const auto revision = requested_.load();
         pending_.reset();
         lock.unlock();
-        failed_.store(!store_.Save(value));
+        if (!store_.Save(value)) failed_.store(true);
         completed_.store(revision);
     }
 }

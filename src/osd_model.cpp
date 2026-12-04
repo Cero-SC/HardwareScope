@@ -24,6 +24,10 @@ OsdHardwareGroup GroupFor(const SensorValue& sensor) noexcept {
 }
 
 std::wstring FormattedValue(const SensorValue& sensor) {
+    if (!sensor.available) {
+        return sensor.id == kFpsOnePercentLowSensorId && sensor.current == -1.0
+            ? L"warming" : L"unavailable";
+    }
     std::array<wchar_t, 64> value{};
     switch (sensor.unit) {
     case SensorUnit::celsius: swprintf_s(value.data(), value.size(), L"%.1f °C", sensor.current); break;
@@ -47,6 +51,7 @@ std::wstring LabelFor(const SensorValue& sensor) {
     if (Contains(name, L"Tctl") || Contains(name, L"CPU Package")) return L"CPU Tctl/Tdie";
     if (Contains(name, L"Memory Junction")) return L"GPU Memory Junction";
     if (Contains(name, L"GPU Core temperature")) return L"GPU Core";
+    if (Contains(name, L"GPU Hot Spot temperature")) return L"GPU Hotspot";
     return sensor.name.data();
 }
 
@@ -70,7 +75,7 @@ std::vector<OsdDisplayItem> BuildOsdDisplayItems(const SensorSnapshot& snapshot,
     std::vector<OsdDisplayItem> items;
     items.reserve(12U);
     auto add = [&](const SensorValue& sensor, const bool fps) {
-        if (!sensor.available) return;
+        if (!sensor.available && !fps) return;
         if (std::any_of(items.begin(), items.end(), [&](const OsdDisplayItem& item) { return item.sensor_id == sensor.id; })) return;
         items.push_back(OsdDisplayItem{
             sensor.id,

@@ -21,6 +21,18 @@ HardwareScope's DIMM provider is intentionally read-only. It does not use the up
 
 ## PawnIO modules
 
+### NVIDIA Blackwell hotspot reader
+
+- Unmodified signed `resources/Nvidia.bin` from LibreHardwareMonitor revision `9e2d677cefff5c614ecc38da88fbc447eb478e2a`, path `LibreHardwareMonitorLib/Resources/PawnIo/Nvidia.bin`.
+- SHA-256: `2A51262B7215BF3EA82C0F507BC4AF50243141F82542DFE611A885C71CE2629A`.
+- Module copyright: 2026 CapFrameX, Blacktempel; LGPL-2.1-or-later.
+- Module source reference: https://github.com/namazso/PawnIO.Modules/blob/34fb98184f3f7df456f1a6310d6374bda4261737/Nvidia.p
+- Only `ioctl_read_thermal_registers` is used. Six validity-tagged fixed-point channels are reduced to their maximum; unsupported/failed responses produce no sensor. No memory-temperature or write controls are invoked.
+- Integration contract cross-checked against LibreHardwareMonitor's `PawnIo/Nvidia.cs` at the revision above (MPL-2.0).
+- Binary provenance verified against the official PawnIO.Modules 0.2.12 release: its `Nvidia.bin` has the identical SHA-256 above.
+- Corresponding complete upstream source archive: `third_party/pawnio/PawnIO.Modules-0.2.12-source.tar.gz`, obtained from https://api.github.com/repos/namazso/PawnIO.Modules/tarball/0.2.12.
+- Source archive SHA-256: `8F84923578D6E4C4DEEF6CA311C7819C1D71B4BA7609F49BBC49D5C31062D21B`. The upstream license and build sources are retained in that archive.
+
 The full license text accompanying the embedded PawnIO modules is retained in `resources/PawnIO-Modules-COPYING.txt`.
 It is also included in installed and portable packages as `PawnIO-Modules-COPYING.txt`.
 

@@ -212,9 +212,9 @@ bool SensorBridgeClient::CollectFrameRates(SensorSnapshot& destination) noexcept
     bool copied{};
     for (std::uint32_t index{}; index < snapshot.count && destination.count < destination.sensors.size(); ++index) {
         const auto& sensor = snapshot.sensors[index];
-        if (!sensor.available || sensor.kind != SensorKind::frame_rate) continue;
+        if (sensor.kind != SensorKind::frame_rate) continue;
         destination.sensors[destination.count++] = sensor;
-        copied = true;
+        copied = copied || (sensor.id == kFpsSensorId && sensor.available);
     }
     return copied;
 }

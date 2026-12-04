@@ -157,13 +157,14 @@ D2D1_COLOR_F Color(const std::uint32_t rgb) noexcept {
 NativeWindow::NativeWindow(const HINSTANCE instance) noexcept
     : instance_(instance),
       sensor_worker_(snapshots_, &NativeWindow::SnapshotPublished, this,
-          IsIsolatedTest() ? SensorWorkerMode::synthetic : SensorWorkerMode::native, instance),
+          IsIsolatedTest() ? SensorWorkerMode::synthetic : SensorWorkerMode::native, instance, &frame_samples_),
       settings_store_(WindowSettingsPath()),
       settings_writer_(WindowSettingsPath()),
-      osd_window_(instance, OsdWindowRole::primary),
-      fps_osd_window_(instance, OsdWindowRole::fps),
-      graph_window_(instance),
+      osd_window_(instance, OsdWindowRole::primary, &frame_graph_history_),
+      fps_osd_window_(instance, OsdWindowRole::fps, &frame_graph_history_),
+      graph_window_(instance, &frame_graph_history_),
       tray_panel_(instance) {
+    frame_sample_batch_.reset(new (std::nothrow) FrameSampleBatch{});
     const auto settings_loaded = settings_store_.Load(settings_);
     if (!settings_loaded) {
         auto legacy_path = settings_store_.Path().parent_path();
@@ -174,6 +175,7 @@ NativeWindow::NativeWindow(const HINSTANCE instance) noexcept
         }
     }
     first_run_ = !settings_.onboarding_completed;
+    static_cast<void>(game_profile_store_.Load(game_profiles_, game_profile_count_));
 #if HARDWARESCOPE_INTERNAL_TEST_HOOKS
     settings_.start_minimized = false;
     first_run_ = false;
@@ -183,7 +185,7 @@ NativeWindow::NativeWindow(const HINSTANCE instance) noexcept
     }
 #endif
     collapsed_sections_ = settings_.collapsed_sections;
-    palette_ = PaletteFor(settings_.theme, settings_.text_color_rgb, settings_.high_contrast);
+    palette_ = PaletteFor(settings_.theme, settings_.text_color_rgb, settings_.high_contrast || SystemHighContrastEnabled());
     sensor_worker_.ConfigureFps(
         settings_.fps_enabled,
         settings_.fps_game_only,
@@ -283,6 +285,8 @@ bool NativeWindow::CreateNativeWindow(const int show_command) {
     ApplyDwmAppearance();
     taskbar_created_message_ = RegisterWindowMessageW(L"TaskbarCreated");
     static_cast<void>(AddTrayIcon());
+    osd_hotkey_registered_ = settings_.osd_hotkey_enabled
+        && RegisterHotKey(window_, kOsdVisibilityHotkey, MOD_CONTROL | MOD_SHIFT | MOD_NOREPEAT, 'O') != FALSE;
     if (!osd_window_.Initialize(window_, settings_)) return false;
     if (!fps_osd_window_.Initialize(window_, settings_)) return false;
     if (!graph_window_.Initialize(window_, settings_)) return false;
@@ -377,6 +381,11 @@ LRESULT NativeWindow::WindowProcedure(const UINT message, const WPARAM wparam, c
         tray_panel_.DisplayChanged();
         InvalidateRect(window_, nullptr, FALSE);
         return 0;
+    case WM_SETTINGCHANGE:
+        palette_ = PaletteFor(settings_.theme, settings_.text_color_rgb, settings_.high_contrast || SystemHighContrastEnabled());
+        DiscardDeviceResources();
+        InvalidateRect(window_, nullptr, FALSE);
+        return 0;
     case WM_POWERBROADCAST:
         if (wparam == PBT_APMSUSPEND) {
             if (!suspended_) {
@@ -436,6 +445,12 @@ LRESULT NativeWindow::WindowProcedure(const UINT message, const WPARAM wparam, c
     case WM_CHAR:
         HandleCharacter(static_cast<wchar_t>(wparam));
         return 0;
+    case WM_HOTKEY:
+        if (wparam == kOsdVisibilityHotkey) {
+            ToggleOsdVisibility();
+            return 0;
+        }
+        break;
     case WM_KEYDOWN:
 #if HARDWARESCOPE_INTERNAL_TEST_HOOKS
         if (wparam == VK_F8) {
@@ -454,6 +469,7 @@ LRESULT NativeWindow::WindowProcedure(const UINT message, const WPARAM wparam, c
 #endif
         if ((GetKeyState(VK_CONTROL) & 0x8000) != 0 && wparam == 'F') {
             search_active_ = true;
+            search_caret_ = search_text_.size();
             SetFocus(window_);
             InvalidateRect(window_, nullptr, FALSE);
             return 0;
@@ -462,14 +478,41 @@ LRESULT NativeWindow::WindowProcedure(const UINT message, const WPARAM wparam, c
             ShowSettings();
             return 0;
         }
+        if (search_active_ && (GetKeyState(VK_CONTROL) & 0x8000) != 0 && wparam == 'V') {
+            PasteSearchText();
+            return 0;
+        }
+        if (search_active_ && (GetKeyState(VK_CONTROL) & 0x8000) != 0 && wparam == 'A') {
+            search_select_all_ = true;
+            InvalidateRect(window_, nullptr, FALSE);
+            return 0;
+        }
+        if (search_active_ && (wparam == VK_LEFT || wparam == VK_RIGHT || wparam == VK_HOME || wparam == VK_END || wparam == VK_DELETE)) {
+            if (search_select_all_) {
+                if (wparam == VK_DELETE) search_text_.clear();
+                search_caret_ = wparam == VK_END ? search_text_.size() : 0U;
+                search_select_all_ = false;
+            } else if (wparam == VK_LEFT && search_caret_ > 0U) --search_caret_;
+            else if (wparam == VK_RIGHT && search_caret_ < search_text_.size()) ++search_caret_;
+            else if (wparam == VK_HOME) search_caret_ = 0U;
+            else if (wparam == VK_END) search_caret_ = search_text_.size();
+            else if (wparam == VK_DELETE && search_caret_ < search_text_.size()) search_text_.erase(search_caret_, 1U);
+            scroll_offset_ = 0.0F;
+            InvalidateRect(window_, nullptr, FALSE);
+            return 0;
+        }
         if (wparam == VK_ESCAPE && (search_active_ || !search_text_.empty() || tooltip_visible_)) {
             search_active_ = false;
             search_text_.clear();
+            search_caret_ = 0U;
+            search_select_all_ = false;
             ClearHover();
             scroll_offset_ = 0.0F;
             InvalidateRect(window_, nullptr, FALSE);
             return 0;
         }
+        HandleTableKey(wparam);
+        if (table_focus_active_) return 0;
         break;
     case WM_MOUSEMOVE:
         UpdateHover(POINT{GET_X_LPARAM(lparam), GET_Y_LPARAM(lparam)});
@@ -479,14 +522,21 @@ LRESULT NativeWindow::WindowProcedure(const UINT message, const WPARAM wparam, c
         ClearHover();
         return 0;
     case WM_COMMAND:
-        HandleCommand(LOWORD(wparam));
+        HandleCommand(LOWORD(wparam), lparam == 1);
         return 0;
     case WM_TIMER:
         if (wparam == kSettingsWriteTimer) {
-            if (!settings_writer_.Pending()) KillTimer(window_, kSettingsWriteTimer);
-            if (settings_writer_.TakeFailure()) {
+            if (!settings_writer_.Pending() && !game_profile_writer_.Pending() && !session_recorder_.Recording())
+                KillTimer(window_, kSettingsWriteTimer);
+            const auto settings_failed = settings_writer_.TakeFailure();
+            const auto profiles_failed = game_profile_writer_.TakeFailure();
+            if (settings_failed || profiles_failed) {
                 ShowUpdateNoticeWindow(window_, instance_, settings_, L"Settings could not be saved",
-                    L"Your changes are active in this session, but could not be saved to disk. Check free space and folder permissions, then save again.", true);
+                    L"Your settings or game presets are active in this session, but could not be saved to disk. Check free space and folder permissions, then save again.", true);
+            }
+            if (session_recorder_.TakeFailure()) {
+                ShowUpdateNoticeWindow(window_, instance_, settings_, L"Session recording failed",
+                    L"The recording file could not be opened or written. Check the Documents folder, free space, and storage permissions.", true);
             }
             return 0;
         }
@@ -593,8 +643,8 @@ LRESULT NativeWindow::WindowProcedure(const UINT message, const WPARAM wparam, c
             settings_.osd_graph_width_px = 240U;
             settings_.osd_graph_height_px = 64U;
         }
-        osd_window_.ApplySettings(settings_);
-        fps_osd_window_.ApplySettings(settings_);
+        osd_window_.ApplySettings(EffectiveSettings());
+        fps_osd_window_.ApplySettings(EffectiveSettings());
         osd_window_.Update(ui_snapshot_);
         fps_osd_window_.Update(ui_snapshot_);
         return 1;
@@ -615,9 +665,71 @@ LRESULT NativeWindow::WindowProcedure(const UINT message, const WPARAM wparam, c
             settings_.floating_graph_width_px = 560U;
             settings_.floating_graph_height_px = 300U;
         }
-        graph_window_.ApplySettings(settings_);
+        graph_window_.ApplySettings(EffectiveSettings());
         graph_window_.Update(ui_snapshot_);
         return 1;
+    }
+    case kConfigurePausedFrameGraphTestMessage: {
+        if (wparam == 0U) return graph_window_.Paused() ? 1 : 0;
+        if (wparam == 3U) {
+            game_profile_active_ = false;
+            graph_window_.ApplySettings(settings_);
+            return graph_window_.Paused() ? 2 : 1;
+        }
+        if (wparam == 4U) {
+            auto cosmetic = EffectiveSettings();
+            cosmetic.osd_graph_line_thickness_px = cosmetic.osd_graph_line_thickness_px == 1U ? 2U : 1U;
+            graph_window_.ApplySettings(cosmetic);
+            return graph_window_.Paused() ? 1 : 2;
+        }
+        if (wparam >= 5U && wparam <= 10U) {
+            const bool preset_route = wparam >= 8U;
+            auto changed = settings_;
+            const auto change_kind = static_cast<unsigned int>((wparam - 5U) % 3U);
+            if (change_kind == 0U) {
+                const auto end = ui_snapshot_.sensors.begin() + ui_snapshot_.count;
+                const auto source = std::find_if(ui_snapshot_.sensors.begin(), end,
+                    [&changed](const SensorValue& sensor) {
+                        return sensor.available && sensor.kind != SensorKind::frame_rate
+                            && sensor.id != changed.osd_graph_sensor_ids[0];
+                    });
+                if (source == end) return 0;
+                changed.osd_graph_sensor_id = source->id;
+                changed.osd_graph_sensor_ids = {source->id, 0U, 0U, 0U};
+                changed.osd_graph_sensor_count = 1U;
+            } else if (change_kind == 1U) {
+                changed.osd_graph_history_seconds = changed.osd_graph_history_seconds == 5U ? 10U : 5U;
+            } else {
+                changed.osd_graph_refresh_interval_ms =
+                    changed.osd_graph_refresh_interval_ms == 100U ? 250U : 100U;
+            }
+            if (preset_route) {
+                active_profile_settings_ = changed;
+                game_profile_active_ = true;
+            } else {
+                game_profile_active_ = false;
+                settings_ = changed;
+            }
+            graph_window_.ApplySettings(EffectiveSettings());
+            graph_window_.Update(ui_snapshot_);
+            return graph_window_.Paused() ? 2 : 1;
+        }
+        if (wparam == 1U) {
+            game_profile_active_ = false;
+            settings_.osd_graph_sensor_id = kFpsFrameTimeSensorId;
+            settings_.osd_graph_sensor_ids = {kFpsFrameTimeSensorId, 0U, 0U, 0U};
+            settings_.osd_graph_sensor_count = 1U;
+        } else if (wparam == 2U) {
+            active_profile_settings_ = settings_;
+            active_profile_settings_.osd_graph_sensor_id = kFpsFrameTimeSensorId;
+            active_profile_settings_.osd_graph_sensor_ids = {kFpsFrameTimeSensorId, 0U, 0U, 0U};
+            active_profile_settings_.osd_graph_sensor_count = 1U;
+            game_profile_active_ = true;
+        } else {
+            return 0;
+        }
+        graph_window_.ApplySettings(EffectiveSettings());
+        return graph_window_.Paused() ? 2 : 1;
     }
 #endif
     case kGraphWindowClosedMessage:
@@ -661,6 +773,7 @@ LRESULT NativeWindow::WindowProcedure(const UINT message, const WPARAM wparam, c
         graph_window_.CapturePlacement(settings_);
         SaveSettings();
         RemoveTrayIcon();
+        if (osd_hotkey_registered_) UnregisterHotKey(window_, kOsdVisibilityHotkey);
         PostQuitMessage(0);
         return 0;
     default:
@@ -683,11 +796,17 @@ std::uint64_t NativeWindow::LatestSnapshotSequence() const noexcept {
 void NativeWindow::HandleSnapshotMessage() noexcept {
     if (suspended_) return;
     snapshots_.ReadLatest(ui_snapshot_);
+    if (frame_sample_batch_ != nullptr) {
+        frame_samples_.ReadSince(frame_sample_cursor_, frame_loss_cursor_, *frame_sample_batch_);
+        frame_graph_history_.Append(*frame_sample_batch_);
+    }
     if (InitializeDefaultFavorites(ui_snapshot_, settings_)) SaveSettings();
+    RefreshGameProfile();
     osd_window_.Update(ui_snapshot_);
     fps_osd_window_.Update(ui_snapshot_);
     graph_window_.Update(ui_snapshot_);
     tray_panel_.Update(ui_snapshot_, settings_);
+    session_recorder_.Submit(ui_snapshot_, frame_sample_batch_.get());
     if (resume_waiting_for_snapshot_) {
         resume_waiting_for_snapshot_ = false;
         osd_window_.SetVisible(settings_.show_osd);
@@ -721,7 +840,10 @@ bool NativeWindow::CreateDeviceResources() {
     if (FAILED(render_target_->CreateSolidColorBrush(Color(palette_.accent), accent_brush_.ReleaseAndGetAddressOf()))) return false;
     for (std::size_t index = 0U; index < section_brushes_.size(); ++index) {
         if (FAILED(render_target_->CreateSolidColorBrush(
-                Color(SensorSectionColor(static_cast<SensorSection>(index), settings_)),
+                Color(ReadableTextColor(
+                    SensorSectionColor(static_cast<SensorSection>(index), settings_),
+                    palette_.surface,
+                    palette_.text)),
                 section_brushes_[index].ReleaseAndGetAddressOf()))) return false;
     }
     if (FAILED(render_target_->CreateSolidColorBrush(Color(palette_.line), line_brush_.ReleaseAndGetAddressOf()))) return false;
@@ -846,7 +968,7 @@ void NativeWindow::DrawSearch(const D2D1_SIZE_F& size) {
     DrawTextLine(
         settings_.favorites_only ? L"\u2605  Favorites" : L"\u2606  Favorites",
         D2D1::RectF(favorites.left + 12.0F, favorites.top, favorites.right - 8.0F, favorites.bottom),
-        settings_.favorites_only ? accent_brush_.Get() : text_brush_.Get(),
+        text_brush_.Get(),
         body_format_.Get());
 }
 
@@ -862,8 +984,26 @@ void NativeWindow::DrawHeader(const D2D1_SIZE_F& size) {
             D2D1_BITMAP_INTERPOLATION_MODE_LINEAR);
     }
 
-    DrawTextLine(L"HardwareScope", D2D1::RectF(66.0F, 7.0F, 286.0F, 43.0F), accent_brush_.Get(), title_format_.Get());
-    DrawTextLine(L"Sensors", D2D1::RectF(68.0F, 38.0F, 286.0F, 62.0F), muted_brush_.Get(), subtitle_format_.Get());
+    DrawTextLine(L"HardwareScope", D2D1::RectF(66.0F, 7.0F, 286.0F, 43.0F), text_brush_.Get(), title_format_.Get());
+    const auto monitoring = sensor_worker_.Status();
+    std::wstring subtitle;
+    if (monitoring.fps == FpsCaptureState::disabled) subtitle = L"Sensors · FPS off";
+    else if (monitoring.fps == FpsCaptureState::looking_for_game) subtitle = L"Sensors · looking for a game";
+    else {
+        subtitle = monitoring.game_application[0] == L'\0' ? L"Game" : monitoring.game_application.data();
+        subtitle += monitoring.fps == FpsCaptureState::live ? L" · FPS live" : L" · waiting for frames";
+        if (monitoring.fps == FpsCaptureState::live && settings_.fps_one_percent_low_enabled) {
+            const auto end = ui_snapshot_.sensors.begin() + ui_snapshot_.count;
+            if (std::none_of(ui_snapshot_.sensors.begin(), end, [](const SensorValue& value) {
+                    return value.id == kFpsOnePercentLowSensorId && value.available;
+                })) subtitle += L" · 1% low warming up";
+        }
+    }
+    if (game_profile_active_) subtitle += L" · game preset";
+    DrawTextLine(subtitle.c_str(), D2D1::RectF(68.0F, 38.0F, 420.0F, 62.0F), muted_brush_.Get(), subtitle_format_.Get());
+    if (session_recorder_.Recording()) {
+        DrawTextLine(L"● REC", D2D1::RectF(430.0F, 38.0F, 505.0F, 62.0F), close_hover_brush_.Get(), subtitle_format_.Get());
+    }
 
     const auto controls_left = size.width - static_cast<float>(kWindowButtonWidth * kWindowButtonCount);
     render_target_->DrawLine(D2D1::Point2F(controls_left, 0.0F), D2D1::Point2F(controls_left, static_cast<float>(kHeaderHeight)), line_brush_.Get(), 1.0F);
@@ -973,20 +1113,25 @@ void NativeWindow::DrawSensorTable(const D2D1_SIZE_F& size, const SensorSnapshot
                 ? L"Sensor service is starting"
                 : status == PrivilegedSensorStatus::unavailable
                     ? L"Sensor service unavailable"
-                    : L"Waiting for a supported CPU reading";
+                    : L"CPU temperature is unavailable on this system";
             DrawTextLine(explanation, D2D1::RectF(columns[5], y, columns[6], y + kSensorRowHeight), muted_brush_.Get(), body_format_.Get());
             continue;
         }
 
         const auto row_brush = row_index % 2U == 0U ? surface_brush_.Get() : surface_alternate_brush_.Get();
         render_target_->FillRectangle(D2D1::RectF(left, y, left + table_width, std::min(y + kSensorRowHeight, viewport_bottom)), row_brush);
+        if (table_focus_active_ && row_index == focused_table_row_) {
+            render_target_->DrawRectangle(
+                D2D1::RectF(left + 1.0F, y + 1.0F, left + table_width - 1.0F, std::min(y + kSensorRowHeight - 1.0F, viewport_bottom)),
+                accent_brush_.Get(), 2.0F);
+        }
         render_target_->FillRectangle(D2D1::RectF(left, y, left + 3.0F, std::min(y + kSensorRowHeight, viewport_bottom)), section_brush);
         render_target_->DrawLine(D2D1::Point2F(left, y + kSensorRowHeight), D2D1::Point2F(left + table_width, y + kSensorRowHeight), line_brush_.Get(), 1.0F);
 
         const auto& sensor = snapshot.sensors[row.sensor_index];
         const auto checkbox = D2D1::RectF(columns[0] + 8.0F, y + 7.0F, columns[0] + 23.0F, y + 22.0F);
-        render_target_->DrawRectangle(checkbox, IsSensorSelectedForOsd(sensor, settings_) ? section_brush : muted_brush_.Get(), 1.5F);
-        if (IsSensorSelectedForOsd(sensor, settings_)) {
+        render_target_->DrawRectangle(checkbox, IsSensorSelectedForOsd(sensor, EffectiveSettings()) ? section_brush : muted_brush_.Get(), 1.5F);
+        if (IsSensorSelectedForOsd(sensor, EffectiveSettings())) {
             render_target_->DrawLine(D2D1::Point2F(checkbox.left + 3.0F, checkbox.top + 8.0F), D2D1::Point2F(checkbox.left + 7.0F, checkbox.bottom - 3.0F), section_brush, 2.0F);
             render_target_->DrawLine(D2D1::Point2F(checkbox.left + 7.0F, checkbox.bottom - 3.0F), D2D1::Point2F(checkbox.right - 3.0F, checkbox.top + 3.0F), section_brush, 2.0F);
         }
@@ -1117,6 +1262,9 @@ void NativeWindow::HandleContentClick(const POINT client_point) {
     const auto search_right = SearchRightEdge(size);
     if (x >= kContentInset && x <= search_right && y >= kSearchTop && y <= kSearchTop + kSearchHeight) {
         search_active_ = true;
+        search_caret_ = search_text_.size();
+        search_select_all_ = false;
+        table_focus_active_ = false;
         SetFocus(window_);
         InvalidateRect(window_, nullptr, FALSE);
         return;
@@ -1145,6 +1293,8 @@ void NativeWindow::HandleContentClick(const POINT client_point) {
             SaveSettings();
             scroll_offset_ = 0.0F;
         } else if (row_index < view.count && !view.rows[row_index].is_placeholder) {
+            focused_table_row_ = row_index;
+            table_focus_active_ = true;
             const auto table_width = std::max(0.0F, client_width - kContentInset * 2.0F);
             const auto columns = CalculateTableColumns(kContentInset, table_width);
             const auto& sensor = ui_snapshot_.sensors[view.rows[row_index].sensor_index];
@@ -1161,11 +1311,12 @@ void NativeWindow::HandleContentClick(const POINT client_point) {
                 if (was_active) InvalidateRect(window_, nullptr, FALSE);
                 return;
             }
-            const auto selected = IsSensorSelectedForOsd(sensor, settings_);
-            SetSensorSelectedForOsd(sensor, settings_, !selected);
-            SaveSettings();
-            osd_window_.ApplySettings(settings_);
-            fps_osd_window_.ApplySettings(settings_);
+            auto& overlay_settings = EditableOverlaySettings();
+            const auto selected = IsSensorSelectedForOsd(sensor, overlay_settings);
+            SetSensorSelectedForOsd(sensor, overlay_settings, !selected);
+            PersistOverlaySettings();
+            osd_window_.ApplySettings(EffectiveSettings());
+            fps_osd_window_.ApplySettings(EffectiveSettings());
             osd_window_.Update(ui_snapshot_);
             fps_osd_window_.Update(ui_snapshot_);
             if (sensor.kind == SensorKind::frame_rate) {
@@ -1184,16 +1335,141 @@ void NativeWindow::HandleContentClick(const POINT client_point) {
 void NativeWindow::HandleCharacter(const wchar_t character) {
     if (!search_active_) return;
     if (character == L'\b') {
-        if (!search_text_.empty()) search_text_.pop_back();
+        if (search_select_all_) {
+            search_text_.clear();
+            search_caret_ = 0U;
+            search_select_all_ = false;
+        } else if (search_caret_ > 0U) {
+            search_text_.erase(search_caret_ - 1U, 1U);
+            --search_caret_;
+        }
     } else if (character == 27) {
         search_text_.clear();
+        search_caret_ = 0U;
         search_active_ = false;
     } else if (std::iswprint(character) != 0 && search_text_.size() < 96U) {
-        search_text_.push_back(character);
+        if (search_select_all_) {
+            search_text_.clear();
+            search_caret_ = 0U;
+            search_select_all_ = false;
+        }
+        search_text_.insert(search_caret_, 1U, character);
+        ++search_caret_;
     } else {
         return;
     }
     scroll_offset_ = 0.0F;
+    InvalidateRect(window_, nullptr, FALSE);
+}
+
+void NativeWindow::PasteSearchText() noexcept {
+    if (!OpenClipboard(window_)) return;
+    const auto handle = GetClipboardData(CF_UNICODETEXT);
+    const auto* text = handle == nullptr ? nullptr : static_cast<const wchar_t*>(GlobalLock(handle));
+    if (text != nullptr) {
+        if (search_select_all_) {
+            search_text_.clear();
+            search_caret_ = 0U;
+            search_select_all_ = false;
+        }
+        std::wstring filtered;
+        for (const auto* cursor = text; *cursor != L'\0' && filtered.size() < 96U; ++cursor) {
+            if (std::iswprint(*cursor) != 0) filtered.push_back(*cursor);
+        }
+        const auto room = 96U - std::min<std::size_t>(96U, search_text_.size());
+        filtered.resize(std::min(filtered.size(), room));
+        search_text_.insert(search_caret_, filtered);
+        search_caret_ += filtered.size();
+        GlobalUnlock(handle);
+    }
+    CloseClipboard();
+    scroll_offset_ = 0.0F;
+    InvalidateRect(window_, nullptr, FALSE);
+}
+
+void NativeWindow::HandleTableKey(const WPARAM key) noexcept {
+    if (search_active_ && key != VK_UP && key != VK_DOWN && key != VK_RETURN) return;
+    const auto view = BuildSensorView(ui_snapshot_, collapsed_sections_, search_text_, true, &settings_);
+    if (view.count == 0U) return;
+    if (!table_focus_active_) {
+        if (key != VK_UP && key != VK_DOWN && key != VK_HOME && key != VK_END) return;
+        table_focus_active_ = true;
+        search_active_ = false;
+        focused_table_row_ = key == VK_END || key == VK_UP ? view.count - 1U : 0U;
+    } else if (key == VK_UP && focused_table_row_ > 0U) --focused_table_row_;
+    else if (key == VK_DOWN && focused_table_row_ + 1U < view.count) ++focused_table_row_;
+    else if (key == VK_HOME) focused_table_row_ = 0U;
+    else if (key == VK_END) focused_table_row_ = view.count - 1U;
+    else if (focused_table_row_ < view.count && view.rows[focused_table_row_].is_section && (key == VK_RETURN || key == VK_SPACE)) {
+        collapsed_sections_ ^= 1U << static_cast<std::uint32_t>(view.rows[focused_table_row_].section);
+        settings_.collapsed_sections = collapsed_sections_;
+        SaveSettings();
+    } else if (focused_table_row_ < view.count && !view.rows[focused_table_row_].is_placeholder
+        && !view.rows[focused_table_row_].is_section) {
+        const auto& sensor = ui_snapshot_.sensors[view.rows[focused_table_row_].sensor_index];
+        if (key == 'F') {
+            if (settings_.IsFavorite(sensor.id)) static_cast<void>(settings_.RemoveFavorite(sensor.id));
+            else static_cast<void>(settings_.AddFavorite(sensor.id));
+            settings_.favorites_initialized = true;
+            SaveSettings();
+        } else if (key == VK_SPACE || key == VK_RETURN) {
+            auto& overlay_settings = EditableOverlaySettings();
+            SetSensorSelectedForOsd(sensor, overlay_settings, !IsSensorSelectedForOsd(sensor, overlay_settings));
+            PersistOverlaySettings();
+            osd_window_.ApplySettings(EffectiveSettings());
+            fps_osd_window_.ApplySettings(EffectiveSettings());
+            osd_window_.Update(ui_snapshot_);
+            fps_osd_window_.Update(ui_snapshot_);
+        } else return;
+    } else if (key != VK_UP && key != VK_DOWN && key != VK_HOME && key != VK_END) return;
+    const auto visible_height = std::max(1.0F, static_cast<float>([] (HWND window) { RECT r{}; GetClientRect(window, &r); return r.bottom; }(window_)) - kTableTop - kColumnHeaderHeight);
+    const auto top = static_cast<float>(focused_table_row_) * kSensorRowHeight;
+    if (top < scroll_offset_) scroll_offset_ = top;
+    else if (top + kSensorRowHeight > scroll_offset_ + visible_height) scroll_offset_ = top + kSensorRowHeight - visible_height;
+    InvalidateRect(window_, nullptr, FALSE);
+}
+
+void NativeWindow::ToggleOsdVisibility() noexcept {
+    settings_.show_osd = !settings_.show_osd;
+    osd_window_.SetVisible(settings_.show_osd);
+    fps_osd_window_.SetVisible(settings_.show_osd);
+    SaveSettings();
+}
+
+const AppSettings& NativeWindow::EffectiveSettings() const noexcept {
+    return game_profile_active_ ? active_profile_settings_ : settings_;
+}
+
+AppSettings& NativeWindow::EditableOverlaySettings() noexcept {
+    return game_profile_active_ ? active_profile_settings_ : settings_;
+}
+
+void NativeWindow::PersistOverlaySettings() noexcept {
+    if (!game_profile_active_) {
+        SaveSettings();
+        return;
+    }
+    const auto profile = GameOverlayProfile::Capture(active_game_application_.data(), active_profile_settings_);
+    static_cast<void>(UpsertGameProfile(game_profiles_, game_profile_count_, profile));
+    game_profile_writer_.Request(game_profiles_, game_profile_count_);
+    if (window_ != nullptr) SetTimer(window_, kSettingsWriteTimer, 1'000U, nullptr);
+}
+
+void NativeWindow::RefreshGameProfile(const bool force) noexcept {
+    const auto monitoring = sensor_worker_.Status();
+    const auto* const application = monitoring.game_application.data();
+    if (!force && _wcsicmp(active_game_application_.data(), application) == 0) return;
+    static_cast<void>(wcsncpy_s(
+        active_game_application_.data(), active_game_application_.size(), application, _TRUNCATE));
+    active_profile_settings_ = settings_;
+    const auto* const profile = FindGameProfile(game_profiles_, game_profile_count_, application);
+    game_profile_active_ = profile != nullptr;
+    if (profile != nullptr) profile->Apply(active_profile_settings_);
+    osd_window_.ApplySettings(EffectiveSettings());
+    fps_osd_window_.ApplySettings(EffectiveSettings());
+    graph_window_.ApplySettings(EffectiveSettings());
+    osd_window_.SetVisible(settings_.show_osd);
+    fps_osd_window_.SetVisible(settings_.show_osd);
     InvalidateRect(window_, nullptr, FALSE);
 }
 
@@ -1340,6 +1616,23 @@ void NativeWindow::ShowTrayMenu() noexcept {
         static_cast<void>(AppendMenuW(menu, MF_STRING, kCommandInstallUpdate, update_text));
     }
     static_cast<void>(AppendMenuW(menu, MF_STRING | (settings_.show_osd ? MF_CHECKED : MF_UNCHECKED), kCommandToggleOsd, L"Show on-screen display"));
+    if (settings_.osd_hotkey_enabled && !osd_hotkey_registered_) {
+        static_cast<void>(AppendMenuW(menu, MF_STRING | MF_DISABLED, 0U, L"Ctrl+Shift+O unavailable (shortcut conflict)"));
+    }
+    static_cast<void>(AppendMenuW(menu, MF_STRING | (session_recorder_.Recording() ? MF_CHECKED : MF_UNCHECKED),
+        kCommandToggleRecording, session_recorder_.Recording() ? L"Stop session recording" : L"Start 15-minute session recording"));
+    static_cast<void>(AppendMenuW(menu, MF_STRING, kCommandOpenRecordings, L"Open session recordings"));
+    const auto monitoring = sensor_worker_.Status();
+    if (monitoring.game_application[0] != L'\0') {
+        std::wstring save_profile = L"Save overlay preset for ";
+        save_profile += monitoring.game_application.data();
+        static_cast<void>(AppendMenuW(menu, MF_STRING, kCommandSaveGameProfile, save_profile.c_str()));
+        if (FindGameProfile(game_profiles_, game_profile_count_, monitoring.game_application.data()) != nullptr) {
+            std::wstring remove_profile = L"Remove overlay preset for ";
+            remove_profile += monitoring.game_application.data();
+            static_cast<void>(AppendMenuW(menu, MF_STRING, kCommandRemoveGameProfile, remove_profile.c_str()));
+        }
+    }
     static_cast<void>(AppendMenuW(menu, MF_STRING, kCommandResetMinMax, L"Reset Min/Max"));
     static_cast<void>(AppendMenuW(menu, MF_STRING, kCommandSettings, L"Settings…"));
     static_cast<void>(AppendMenuW(menu, MF_SEPARATOR, 0U, nullptr));
@@ -1353,7 +1646,7 @@ void NativeWindow::ShowTrayMenu() noexcept {
     static_cast<void>(PostMessageW(window_, WM_NULL, 0, 0));
 }
 
-void NativeWindow::HandleCommand(const int command) noexcept {
+void NativeWindow::HandleCommand(const int command, const bool use_settings_game) noexcept {
     if (command == kCommandOpen) RestoreFromTray();
     else if (command == kCommandInstallUpdate) PromptForPendingUpdate();
     else if (command == kCommandSettings) ShowSettings();
@@ -1361,10 +1654,68 @@ void NativeWindow::HandleCommand(const int command) noexcept {
         sensor_worker_.RequestMinMaxReset();
     }
     else if (command == kCommandToggleOsd) {
-        settings_.show_osd = !settings_.show_osd;
-        osd_window_.SetVisible(settings_.show_osd);
-        fps_osd_window_.SetVisible(settings_.show_osd);
-        SaveSettings();
+        ToggleOsdVisibility();
+    } else if (command == kCommandToggleRecording) {
+        if (session_recorder_.Recording()) {
+            session_recorder_.Stop();
+            const auto path = session_recorder_.LastPath();
+            auto message = path.empty()
+                ? std::wstring{L"The recording is finishing on the background writer."}
+                : L"The bounded CSV recording is finishing at:\n\n" + path.wstring();
+            if (session_recorder_.DroppedSnapshots() != 0U) {
+                message += L"\n\nStorage could not keep up; "
+                    + std::to_wstring(session_recorder_.DroppedSnapshots()) + L" snapshots were dropped rather than blocking monitoring.";
+            }
+            ShowUpdateNoticeWindow(window_, instance_, settings_, L"Session recording stopped", message.c_str());
+        } else {
+            const auto monitoring = sensor_worker_.Status();
+            SessionRecordingOptions options{};
+            options.include_frame_samples = EffectiveSettings().record_frame_samples;
+            options.target_frames_per_second = EffectiveSettings().target_frames_per_second;
+            options.process_id = monitoring.game_process_id;
+            options.application = monitoring.game_application;
+            if (session_recorder_.Start(SessionRecorder::DefaultDirectory(), options)) {
+            SetTimer(window_, kSettingsWriteTimer, 1'000U, nullptr);
+            ShowUpdateNoticeWindow(window_, instance_, settings_, L"Session recording is starting",
+                options.include_frame_samples
+                    ? L"HardwareScope is opening compatible sensor CSV plus a versioned per-frame stream and replay metadata on a background thread. Recording stops after 15 minutes or 64 MB, whichever comes first."
+                    : L"HardwareScope is opening a compatible sensor CSV on a background thread. Enable per-frame hitch data in Gaming settings when you need replayable frame context. Recording stops after 15 minutes or 64 MB.");
+            } else {
+                ShowUpdateNoticeWindow(window_, instance_, settings_, L"Session recording could not start",
+                    L"HardwareScope could not prepare the Documents\\HardwareScope Sessions folder.", true);
+            }
+        }
+        InvalidateRect(window_, nullptr, FALSE);
+    } else if (command == kCommandOpenRecordings) {
+        const auto directory = SessionRecorder::DefaultDirectory();
+        static_cast<void>(ShellExecuteW(window_, L"open", directory.c_str(), nullptr, nullptr, SW_SHOWNORMAL));
+    } else if (command == kCommandSaveGameProfile) {
+        const auto monitoring = sensor_worker_.Status();
+        const auto* const application = use_settings_game
+            ? settings_game_application_.data() : monitoring.game_application.data();
+        const auto profile = GameOverlayProfile::Capture(application,
+            use_settings_game ? settings_ : EffectiveSettings());
+        if (UpsertGameProfile(game_profiles_, game_profile_count_, profile)) {
+            game_profile_writer_.Request(game_profiles_, game_profile_count_);
+            SetTimer(window_, kSettingsWriteTimer, 1'000U, nullptr);
+            RefreshGameProfile(true);
+            ShowUpdateNoticeWindow(window_, instance_, settings_, L"Game preset saved",
+                L"This game's overlay sensors, graph, layout and positions will be applied automatically when it is detected.");
+        } else {
+            ShowUpdateNoticeWindow(window_, instance_, settings_, L"Game preset could not be saved",
+                L"The preset store is full or could not be written.", true);
+        }
+    } else if (command == kCommandRemoveGameProfile) {
+        const auto monitoring = sensor_worker_.Status();
+        const auto* const application = use_settings_game
+            ? settings_game_application_.data() : monitoring.game_application.data();
+        if (RemoveGameProfile(game_profiles_, game_profile_count_, application)) {
+            game_profile_writer_.Request(game_profiles_, game_profile_count_);
+            SetTimer(window_, kSettingsWriteTimer, 1'000U, nullptr);
+            RefreshGameProfile(true);
+            ShowUpdateNoticeWindow(window_, instance_, settings_, L"Game preset removed",
+                L"The global overlay configuration is active again.");
+        }
     } else if (command == kCommandExit) {
         static_cast<void>(PostMessageW(window_, WM_CLOSE, 0, 0));
     }
@@ -1374,14 +1725,44 @@ void NativeWindow::ShowSettings() noexcept {
     auto updated = settings_;
     graph_window_.CapturePlacement(updated);
     snapshots_.ReadLatest(ui_snapshot_);
-    if (!ShowSettingsWindow(window_, updated, ui_snapshot_)) return;
+    const auto monitoring = sensor_worker_.Status();
+    GamingSettingsContext gaming{};
+    gaming.selected_game = monitoring.game_application.data();
+    static_cast<void>(wcsncpy_s(settings_game_application_.data(), settings_game_application_.size(),
+        monitoring.game_application.data(), _TRUNCATE));
+    gaming.preset_active = game_profile_active_;
+    gaming.recording = session_recorder_.Recording();
+    gaming.recording_directory = SessionRecorder::DefaultDirectory().wstring();
+    switch (monitoring.fps) {
+    case FpsCaptureState::disabled: gaming.capture_status = L"disabled"; break;
+    case FpsCaptureState::looking_for_game: gaming.capture_status = L"looking for game"; break;
+    case FpsCaptureState::waiting_for_frames: gaming.capture_status = L"waiting / unavailable"; break;
+    case FpsCaptureState::live: gaming.capture_status = L"live"; break;
+    }
+    if (!ShowSettingsWindow(window_, updated, ui_snapshot_, gaming)) return;
+    const auto hotkey_was_enabled = settings_.osd_hotkey_enabled;
     settings_ = updated;
-    palette_ = PaletteFor(settings_.theme, settings_.text_color_rgb, settings_.high_contrast);
+    if (hotkey_was_enabled != settings_.osd_hotkey_enabled) {
+        if (osd_hotkey_registered_) {
+            UnregisterHotKey(window_, kOsdVisibilityHotkey);
+            osd_hotkey_registered_ = false;
+        }
+        if (settings_.osd_hotkey_enabled) {
+            osd_hotkey_registered_ = RegisterHotKey(
+                window_, kOsdVisibilityHotkey, MOD_CONTROL | MOD_SHIFT | MOD_NOREPEAT, 'O') != FALSE;
+            if (!osd_hotkey_registered_) {
+                ShowUpdateNoticeWindow(window_, instance_, settings_, L"Overlay shortcut unavailable",
+                    L"Ctrl+Shift+O is already registered by another application. Choose a different shortcut there or disable this HardwareScope option.", true);
+            }
+        }
+    }
+    palette_ = PaletteFor(settings_.theme, settings_.text_color_rgb, settings_.high_contrast || SystemHighContrastEnabled());
     SaveSettings();
     if (!IsIsolatedTest()) static_cast<void>(ApplyStartupRegistration(settings_.start_with_windows, settings_.start_minimized));
-    osd_window_.ApplySettings(settings_);
-    fps_osd_window_.ApplySettings(settings_);
-    graph_window_.ApplySettings(settings_);
+    RefreshGameProfile(true);
+    osd_window_.ApplySettings(EffectiveSettings());
+    fps_osd_window_.ApplySettings(EffectiveSettings());
+    graph_window_.ApplySettings(EffectiveSettings());
     tray_panel_.ApplySettings(settings_);
     sensor_worker_.ConfigureInterval(std::chrono::milliseconds{settings_.refresh_interval_ms});
     sensor_worker_.ConfigureFps(
@@ -1413,7 +1794,19 @@ void NativeWindow::ShowFirstRunSetup() noexcept {
     configuration.pszWindowTitle = L"Welcome to HardwareScope";
     configuration.pszMainIcon = TD_INFORMATION_ICON;
     configuration.pszMainInstruction = L"Set up HardwareScope";
-    configuration.pszContent = L"Start with the recommended lightweight configuration or review every option now. You can change these choices later from Settings.";
+    SensorSnapshot detected{};
+    snapshots_.ReadLatest(detected);
+    std::wstring setup_content = L"Start with the recommended lightweight configuration or review every option now. ";
+    if (detected.sequence == 0U) {
+        setup_content += L"Monitoring is still starting; detected readings will appear automatically.";
+    } else {
+        const auto available = static_cast<unsigned>(std::count_if(
+            detected.sensors.begin(), detected.sensors.begin() + detected.count,
+            [](const SensorValue& sensor) { return sensor.available; }));
+        setup_content += L"HardwareScope has already found " + std::to_wstring(available) + L" live readings on this system.";
+    }
+    setup_content += L" You can change these choices later from Settings.";
+    configuration.pszContent = setup_content.c_str();
     configuration.cButtons = static_cast<UINT>(std::size(buttons));
     configuration.pButtons = buttons;
     configuration.nDefaultButton = use_recommended;
@@ -1439,7 +1832,13 @@ void NativeWindow::ShowFirstRunSetup() noexcept {
     first_run_ = false;
     SaveSettings();
     if (selected == customize) ShowSettings();
-    else ScheduleAutomaticUpdateCheck();
+    else {
+        ScheduleAutomaticUpdateCheck();
+        const auto* const workflow = osd_hotkey_registered_
+            ? L"Use Search to find a reading, press F to Favorite it, and press Space to add it to the on-screen display. Ctrl+Shift+O toggles the overlay from any application."
+            : L"Use Search to find a reading, press F to Favorite it, and press Space to add it to the on-screen display. Ctrl+Shift+O is unavailable because another application registered it.";
+        ShowUpdateNoticeWindow(window_, instance_, settings_, L"Monitoring is ready", workflow);
+    }
 }
 
 void NativeWindow::ScheduleAutomaticUpdateCheck(const std::uint32_t default_delay_ms) noexcept {

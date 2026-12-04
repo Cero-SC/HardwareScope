@@ -91,6 +91,7 @@ bool TrayPanelWindow::RegisterWindowClass() noexcept {
 bool TrayPanelWindow::Initialize(const HWND owner, const AppSettings& settings) noexcept {
     owner_ = owner;
     settings_ = settings;
+    palette_ = PaletteFor(settings_.theme, settings_.text_color_rgb, settings_.high_contrast || SystemHighContrastEnabled());
     if (!RegisterWindowClass()) return false;
     window_ = CreateWindowExW(
         WS_EX_TOOLWINDOW | WS_EX_TOPMOST | WS_EX_NOACTIVATE,
@@ -109,6 +110,7 @@ bool TrayPanelWindow::Initialize(const HWND owner, const AppSettings& settings) 
 
 void TrayPanelWindow::ApplySettings(const AppSettings& settings) noexcept {
     settings_ = settings;
+    palette_ = PaletteFor(settings_.theme, settings_.text_color_rgb, settings_.high_contrast || SystemHighContrastEnabled());
     constexpr DWORD dark_mode = 20U;
     const BOOL dark = settings_.theme == Theme::light ? FALSE : TRUE;
     if (window_ != nullptr) {
@@ -252,6 +254,10 @@ LRESULT TrayPanelWindow::WindowProcedure(const UINT message, const WPARAM wparam
         SetWindowLongPtrW(window_, GWLP_USERDATA, 0);
         window_ = nullptr;
         return DefWindowProcW(window_, message, wparam, lparam);
+    case WM_SETTINGCHANGE:
+        palette_ = PaletteFor(settings_.theme, settings_.text_color_rgb, settings_.high_contrast || SystemHighContrastEnabled());
+        InvalidateRect(window_, nullptr, FALSE);
+        return 0;
     default:
         break;
     }
@@ -266,7 +272,7 @@ void TrayPanelWindow::Render(const HDC destination) noexcept {
     const auto memory = CreateCompatibleDC(destination);
     const auto bitmap = CreateCompatibleBitmap(destination, width, height);
     const auto previous_bitmap = SelectObject(memory, bitmap);
-    const auto palette = PaletteFor(settings_.theme, settings_.text_color_rgb, settings_.high_contrast);
+    const auto& palette = palette_;
     const auto background = CreateSolidBrush(WinColor(palette.background));
     const auto surface = CreateSolidBrush(WinColor(palette.surface));
     const auto hover = CreateSolidBrush(WinColor(palette.hover));

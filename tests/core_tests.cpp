@@ -2,9 +2,12 @@
 #include "hardwarescope/amd_gpu_provider.hpp"
 #include "hardwarescope/ddr5_temperature_provider.hpp"
 #include "hardwarescope/frame_rate_tracker.hpp"
+#include "hardwarescope/frame_telemetry.hpp"
+#include "hardwarescope/frame_sample_bridge.hpp"
 #include "hardwarescope/file_verification.hpp"
 #include "hardwarescope/monitoring_control.hpp"
 #include "hardwarescope/game_detector.hpp"
+#include "hardwarescope/game_profiles.hpp"
 #include "hardwarescope/graph_model.hpp"
 #include "hardwarescope/legacy_settings_migration.hpp"
 #include "hardwarescope/osd_model.hpp"
@@ -16,6 +19,7 @@
 #include "hardwarescope/service_path.hpp"
 #include "hardwarescope/sensor_view_model.hpp"
 #include "hardwarescope/sensor_worker.hpp"
+#include "hardwarescope/session_recorder.hpp"
 #include "hardwarescope/storage_temperature_provider.hpp"
 #include "hardwarescope/startup_registration.hpp"
 #include "hardwarescope/ui_palette.hpp"
@@ -27,6 +31,7 @@
 #include <array>
 #include <chrono>
 #include <cmath>
+#include <cstring>
 #include <cstdint>
 #include <filesystem>
 #include <fstream>
@@ -169,6 +174,12 @@ void TestSensorWorker() {
 
 void TestSensorPublishCadence() {
     using namespace std::chrono_literals;
+    using hardwarescope::FpsCaptureState;
+    Expect(hardwarescope::DeriveFpsCaptureState(false, 42U, true) == FpsCaptureState::disabled
+        && hardwarescope::DeriveFpsCaptureState(true, 0U, false) == FpsCaptureState::looking_for_game
+        && hardwarescope::DeriveFpsCaptureState(true, 42U, false) == FpsCaptureState::waiting_for_frames
+        && hardwarescope::DeriveFpsCaptureState(true, 42U, true) == FpsCaptureState::live,
+        "FPS capture states derive deterministically from enablement, target and frame availability");
     Expect(hardwarescope::SelectSensorPublishInterval(750ms, 100U, true, true, false) == 500ms,
         "FPS discovery uses a bounded 500ms probe rather than the fast frame cadence");
     Expect(hardwarescope::SelectSensorPublishInterval(10000ms, 50U, true, true, false) == 500ms,
@@ -201,6 +212,163 @@ void TestFpsEventFreshness() {
     PresentMonCsvStream missing;
     static_cast<void>(missing.Consume("ProcessID,SwapChainAddress,MsBetweenPresents", 42, 10000, 100000, 10000));
     Expect(!missing.Consume("42,0xA,10", 42, 10000, 100000, 10000), "production freshness mode refuses a header without Present QPC time");
+}
+
+void TestPresentMonFlushKeepalive() {
+    using hardwarescope::PresentMonFlushKeepalive;
+    PresentMonFlushKeepalive keepalive;
+    ULONGLONG now = 1'000U;
+    ULONG result = ERROR_SUCCESS;
+    ULONGLONG call_duration{};
+    unsigned calls{};
+    bool correct_session = true;
+    const auto clock = [&]() noexcept { return now; };
+    const auto flush = [&](const wchar_t* const session) noexcept {
+        ++calls;
+        correct_session &= std::wstring_view{session} == L"HardwareScopePresentMon";
+        now += call_duration;
+        return result;
+    };
+    const auto poll = [&](const std::uint32_t requested, const std::uint32_t active,
+        const bool child_alive, const wchar_t* const session = L"HardwareScopePresentMon") noexcept {
+        return keepalive.Poll(requested, active, child_alive, session, clock, flush);
+    };
+
+    Expect(!poll(0U, 0U, true) && !poll(42U, 43U, true) && !poll(42U, 42U, false)
+        && !poll(42U, 42U, true, nullptr) && calls == 0U,
+        "disabled, changed-target, dead-child and unnamed sessions never request a flush");
+    call_duration = 12U;
+    Expect(poll(42U, 42U, true) && calls == 1U && correct_session,
+        "live matching target flushes the configured production session");
+    call_duration = 0U;
+    now = 1'111U;
+    Expect(!poll(42U, 42U, true) && calls == 1U,
+        "successful flush waits 100ms from completion, not from call start");
+    now = 1'112U;
+    Expect(poll(42U, 42U, true) && calls == 2U, "successful flush retries at its 100ms deadline");
+
+    result = ERROR_ACCESS_DENIED;
+    now = 2'000U;
+    Expect(poll(42U, 42U, true) && calls == 3U, "ordinary ETW control error is observed");
+    now = 6'999U;
+    Expect(!poll(42U, 42U, true) && calls == 3U,
+        "ordinary ETW control error backs off for five seconds");
+    result = ERROR_WMI_INSTANCE_NOT_FOUND;
+    now = 7'000U;
+    Expect(poll(42U, 42U, true) && calls == 4U,
+        "missing startup session uses the fast retry rather than five-second backoff");
+    now = 7'099U;
+    Expect(!poll(42U, 42U, true) && calls == 4U, "missing-session retry remains bounded at 100ms");
+    now = 7'100U;
+    Expect(poll(42U, 42U, true) && calls == 5U, "missing-session retry occurs at 100ms");
+
+    keepalive.Reset(); // Stop before a replacement child/target starts.
+    now = 7'101U;
+    Expect(!poll(43U, 42U, true) && poll(43U, 43U, true) && calls == 6U,
+        "target restart resets the old deadline without flushing the previous target");
+}
+
+void TestPresentMonRestartThrottle() {
+    hardwarescope::PresentMonRestartThrottle throttle;
+    Expect(!throttle.NeedsTransition(0U, 0U, false, 1'000U),
+        "disabled capture does not start a child");
+    Expect(throttle.NeedsTransition(42U, 0U, false, 1'000U),
+        "a new target starts immediately");
+
+    throttle.Arm(1'000U); // The first child was created but exited quickly.
+    Expect(!throttle.NeedsTransition(42U, 42U, false, 1'001U)
+        && !throttle.NeedsTransition(42U, 42U, false, 2'999U)
+        && throttle.NeedsTransition(42U, 42U, false, 3'000U),
+        "successful creation followed by quick exit cannot cause an unthrottled respawn");
+
+    throttle.Arm(3'000U); // A same-target restart also retains its deadline.
+    Expect(!throttle.NeedsTransition(42U, 42U, false, 3'050U)
+        && throttle.NeedsTransition(42U, 42U, false, 5'000U),
+        "repeated quick exits are limited to one same-target start every two seconds");
+    Expect(!throttle.NeedsTransition(42U, 42U, true, 5'000U),
+        "a live child does not restart when the deadline expires");
+    Expect(throttle.NeedsTransition(43U, 42U, false, 3'050U)
+        && throttle.NeedsTransition(0U, 42U, true, 3'050U),
+        "target changes and capture disable bypass the same-target restart throttle");
+    throttle.Arm(3'050U); // The replacement target's first start gets a fresh deadline.
+    Expect(!throttle.NeedsTransition(43U, 43U, false, 3'051U)
+        && throttle.NeedsTransition(43U, 43U, false, 5'050U),
+        "a replacement target is throttled only after its own first start");
+}
+
+void TestPresentMonSnapshotOrdering() {
+    using namespace hardwarescope;
+    struct SignalingMutex final {
+        std::mutex mutex{};
+        std::atomic<bool> lock_attempted{};
+        void lock() noexcept {
+            lock_attempted.store(true, std::memory_order_release);
+            mutex.lock();
+        }
+        void unlock() noexcept { mutex.unlock(); }
+    } mutex;
+    std::atomic<std::uint32_t> clock_calls{};
+    std::uint64_t last_frame_tick = 900U;
+    std::uint64_t last_frame_qpc = 4'900U;
+    PresentMonFpsReading reading{};
+
+    std::unique_lock writer_lock{mutex};
+    mutex.lock_attempted.store(false, std::memory_order_release);
+    std::jthread reader([&]() noexcept {
+        reading = CapturePresentMonSnapshot(mutex, [&]() noexcept {
+            clock_calls.fetch_add(1U, std::memory_order_relaxed);
+            return PresentMonSnapshotTime{1'000U, 5'001U};
+        }, [&](const PresentMonSnapshotTime time) noexcept {
+            PresentMonFpsReading captured{};
+            captured.available = PresentMonFrameIsFresh(time.tick_milliseconds, last_frame_tick);
+            captured.frame_qpc = last_frame_qpc;
+            captured.low_frame_qpc = 4'000U;
+            captured.evaluation_qpc = time.qpc;
+            return captured;
+        });
+    });
+    while (!mutex.lock_attempted.load(std::memory_order_acquire)) std::this_thread::yield();
+    Expect(clock_calls.load(std::memory_order_relaxed) == 0U,
+        "snapshot clock is not sampled after lock attempt while the frame writer holds the mutex");
+    // Reproduce the old ordering: a frame publishes after a hypothetical
+    // pre-lock clock read. The real synchronized clock must run afterward.
+    last_frame_tick = 1'100U;
+    last_frame_qpc = 5'000U;
+    writer_lock.unlock();
+    reader.join();
+    const auto statistics = BuildFrameTelemetryStatistics(reading, true);
+    Expect(clock_calls.load(std::memory_order_relaxed) == 1U && reading.available,
+        "a frame tick newer than the sampled millisecond clock cannot underflow into stale data");
+    Expect(statistics.evaluation_qpc >= statistics.last_interval_qpc
+            && statistics.low_evaluation_qpc == 4'000U,
+        "statistics evaluation follows the included frame while preserving the cached-low endpoint");
+
+    const auto stale = CapturePresentMonSnapshot(mutex,
+        []() noexcept { return PresentMonSnapshotTime{4'001U, 8'001U}; },
+        [](const PresentMonSnapshotTime time) noexcept {
+            return PresentMonFrameIsFresh(time.tick_milliseconds, 1'000U);
+        });
+    Expect(!stale, "genuinely stale PresentMon data still expires after 2.5 seconds");
+
+    std::uint64_t previous_evaluation{};
+    bool endpoints_coherent = true;
+    for (std::uint64_t frame_qpc = 9'000U; frame_qpc != 9'004U; ++frame_qpc) {
+        const auto captured = CapturePresentMonSnapshot(mutex,
+            [frame_qpc]() noexcept { return PresentMonSnapshotTime{2'000U, frame_qpc + 1U}; },
+            [frame_qpc](const PresentMonSnapshotTime time) noexcept {
+                PresentMonFpsReading value{};
+                value.frame_qpc = frame_qpc;
+                value.evaluation_qpc = time.qpc;
+                return value;
+            });
+        const auto evaluated = BuildFrameTelemetryStatistics(captured, true);
+        endpoints_coherent = endpoints_coherent
+            && evaluated.evaluation_qpc >= evaluated.last_interval_qpc
+            && evaluated.evaluation_qpc >= previous_evaluation;
+        previous_evaluation = evaluated.evaluation_qpc;
+    }
+    Expect(endpoints_coherent,
+        "successive included frames keep monotonic coherent evaluation endpoints");
 }
 
 void TestGraphOutageClock() {
@@ -277,8 +445,31 @@ void TestGraphHistory() {
     snapshot.sequence = 100U;
     history.Update(snapshot, 8'000U);
     Expect(history.Series(0).count == 50U, "paused graphs stop accepting new samples");
-    history.Clear();
-    Expect(history.Series(0).count == 0U, "graph reset clears every series without reallocating");
+    auto cosmetic = settings;
+    cosmetic.osd_graph_line_thickness_px = 2U;
+    Expect(!history.Configure(cosmetic) && history.Paused() && history.Series(0).count == 50U,
+        "cosmetic graph settings preserve a paused frozen snapshot");
+    auto changed_source = cosmetic;
+    changed_source.osd_graph_sensor_ids[0] = 103U;
+    Expect(history.Configure(changed_source) && !history.Paused()
+            && history.Series(0).count == 0U,
+        "a paused sensor-source change invalidates history and explicitly resumes the graph");
+
+    auto timing_history = std::make_unique<hardwarescope::GraphHistory>();
+    static_cast<void>(timing_history->Configure(settings));
+    timing_history->SetPaused(true);
+    auto changed_duration = settings;
+    ++changed_duration.osd_graph_history_seconds;
+    Expect(timing_history->Configure(changed_duration) && !timing_history->Paused(),
+        "a paused history-duration change explicitly resumes the invalidated graph");
+    timing_history->SetPaused(true);
+    auto changed_refresh = changed_duration;
+    changed_refresh.osd_graph_refresh_interval_ms += 50U;
+    Expect(timing_history->Configure(changed_refresh) && !timing_history->Paused(),
+        "a paused graph-refresh change explicitly resumes the invalidated graph");
+    timing_history->Clear();
+    Expect(timing_history->Series(0).count == 0U,
+        "graph reset clears every series without reallocating");
 }
 
 void TestSettingsStore() {
@@ -314,6 +505,9 @@ void TestSettingsStore() {
     settings.fps_refresh_interval_ms = 1U;
     settings.fps_smoothing_interval_ms = 9'999U;
     settings.fps_one_percent_low_enabled = false;
+    settings.frame_budget_guide_enabled = true;
+    settings.target_frames_per_second = 144U;
+    settings.record_frame_samples = true;
     settings.osd_graph_enabled = true;
     settings.osd_graph_sensor_id = 0x1234'5678'9ABC'DEF0ULL;
     settings.osd_graph_sensor_ids = {0x1234'5678'9ABC'DEF0ULL, 77U, 0U, 0U};
@@ -387,6 +581,9 @@ void TestSettingsStore() {
         "independent FPS OSD corner round-trips");
     Expect(loaded.fps_refresh_interval_ms == 50U && loaded.fps_smoothing_interval_ms == 1'250U, "independent FPS timing settings clamp and round-trip");
     Expect(!loaded.fps_one_percent_low_enabled, "rolling 1% low visibility round-trips");
+    Expect(loaded.frame_budget_guide_enabled && loaded.target_frames_per_second == 144U
+            && loaded.record_frame_samples,
+        "target frame budget and optional per-frame recording round-trip");
     Expect(loaded.osd_graph_enabled && loaded.osd_graph_sensor_id == 0x1234'5678'9ABC'DEF0ULL,
         "the live graph and its 64-bit sensor identity round-trip");
     Expect(loaded.osd_graph_sensor_count == 2U && loaded.osd_graph_sensor_ids[1] == 77U,
@@ -503,6 +700,18 @@ void TestOsdModel() {
         "a split OSD keeps hardware telemetry on the primary surface");
     Expect(fps_surface.size() == 2U && std::all_of(fps_surface.begin(), fps_surface.end(), [](const auto& item) { return item.fps; }),
         "a split OSD moves FPS and its 1% low to the independent surface");
+    snapshot.sensors[3].available = false;
+    snapshot.sensors[4].available = false;
+    snapshot.sensors[4].current = -1.0;
+    const auto warming_items = hardwarescope::BuildOsdDisplayItems(snapshot, settings);
+    Expect(warming_items[0].text == L"FPS unavailable" && warming_items[1].text == L"1% Low warming",
+        "selected numeric fields stay visible with distinct unavailable and warming placeholders");
+    snapshot.sensors[4].current = -2.0;
+    const auto unavailable_items = hardwarescope::BuildOsdDisplayItems(snapshot, settings);
+    Expect(unavailable_items[1].text == L"1% Low unavailable",
+        "a stale or disconnected low is not mislabeled as warm-up");
+    snapshot.sensors[3].available = true;
+    snapshot.sensors[4].available = true;
     settings.fps_separate_position = false;
     Expect(hardwarescope::IsSensorSelectedForOsd(snapshot.sensors[0], settings), "EZ CPU temperature reports selected in the main OSD column");
     hardwarescope::SetSensorSelectedForOsd(snapshot.sensors[0], settings, false);
@@ -526,6 +735,26 @@ void TestOsdModel() {
     Expect(no_fps_items.size() == 3U && std::none_of(no_fps_items.begin(), no_fps_items.end(), [](const auto& item) { return item.fps; }), "disabled FPS and 1% low are absent from OSD");
 }
 
+void TestHotspotOsd() {
+    hardwarescope::SensorSnapshot snapshot{};
+    snapshot.count = 1U;
+    auto& sensor = snapshot.sensors[0];
+    sensor.id = 0x0201'0000'0100'0003ULL;
+    sensor.kind = hardwarescope::SensorKind::temperature;
+    sensor.unit = hardwarescope::SensorUnit::celsius;
+    sensor.available = true;
+    sensor.current = 72.5;
+    wcscpy_s(sensor.name.data(), sensor.name.size(), L"GPU Hot Spot temperature");
+    wcscpy_s(sensor.hardware.data(), sensor.hardware.size(), L"NVIDIA GeForce RTX 5090");
+    hardwarescope::AppSettings settings{};
+    Expect(settings.PinSensor(sensor.id), "hotspot is pinnable without changing EZ defaults");
+    const auto items = hardwarescope::BuildOsdDisplayItems(snapshot, settings);
+    Expect(items.size() == 1U && items[0].text.starts_with(L"GPU Hotspot 72.5")
+        && items[0].group == hardwarescope::OsdHardwareGroup::gpu, "hotspot uses compact GPU-group OSD label");
+    sensor.available = false;
+    Expect(hardwarescope::BuildOsdDisplayItems(snapshot, settings).empty(), "unavailable hotspot is not displayed as stale data");
+}
+
 void TestOnePercentLowMath() {
     std::array<double, 1'000U> intervals{};
     intervals.fill(10.0);
@@ -536,6 +765,16 @@ void TestOnePercentLowMath() {
     short_capture.fill(16.67);
     Expect(hardwarescope::CalculateOnePercentLowFps(short_capture.data(), short_capture.size()) == 0U,
         "1% low waits for a statistically useful frame sample");
+    std::array<double, 100U> exact_boundary{};
+    exact_boundary.fill(10.0);
+    exact_boundary[0] = 20.0;
+    Expect(hardwarescope::CalculateOnePercentLowFps(exact_boundary.data(), exact_boundary.size()) == 50U,
+        "100 intervals evaluate exactly one slowest interval");
+    std::array<double, 101U> rounded_tail{};
+    rounded_tail.fill(10.0);
+    rounded_tail[0] = 20.0;
+    Expect(hardwarescope::CalculateOnePercentLowFps(rounded_tail.data(), rounded_tail.size()) == 67U,
+        "101 intervals round the one-percent tail upward to two intervals");
 }
 
 void TestProcessorUsageMath() {
@@ -554,6 +793,18 @@ void TestStorageTemperatureValidation() {
 }
 
 void TestGpuTemperatureValidation() {
+    std::array<std::uint64_t, 6U> channels{};
+    Expect(!hardwarescope::DecodeNvidiaHotspot(channels), "missing hotspot channels are not zero degrees");
+    channels[0] = (1ULL << 30U) | (60U * 256U);
+    channels[4] = (1ULL << 30U) | (72U * 256U + 128U);
+    Expect(hardwarescope::DecodeNvidiaHotspot(channels) == 72.5, "hotspot is maximum valid channel with fractional precision");
+    channels[1] = 0xFFFF'FFFFULL;
+    channels[2] = 100U * 256U;
+    channels[3] = 0x1'4000'5000ULL;
+    Expect(hardwarescope::DecodeNvidiaHotspot(channels) == 72.5, "invalid flags, sentinel and oversized words are ignored");
+    Expect(!hardwarescope::DecodeNvidiaHotspot(std::span{channels}.first(5U)), "truncated thermal response is rejected");
+    channels.fill(0xFFFF'FFFFULL);
+    Expect(!hardwarescope::DecodeNvidiaHotspot(channels), "all invalid thermal channels produce no reading");
     Expect(hardwarescope::IsPlausibleGpuTemperature(52.5), "normal GPU temperature is accepted");
     Expect(!hardwarescope::IsPlausibleGpuTemperature(126.0), "impossible GPU temperature is rejected");
     Expect(!hardwarescope::IsPlausibleGpuTemperature(std::numeric_limits<double>::quiet_NaN()), "non-finite GPU temperature is rejected");
@@ -733,6 +984,334 @@ void TestUiPalettes() {
     Expect(high_contrast.text == 0xFFFFFFU && high_contrast.muted == 0xD4E2E9U && high_contrast.line == 0x58717EU,
         "high-contrast mode strengthens primary text, secondary text, and borders");
     Expect(hardwarescope::PaletteFor(hardwarescope::Theme::dark, 0xFF52E0D4U).accent == 0x52E0D4U, "palette strips non-RGB flag bits");
+    Expect(hardwarescope::ReadableTextColor(0x52E0D4U, 0xFFFFFFU, light.text) == light.text,
+        "low-contrast teal numeric text falls back to readable light-theme text");
+    Expect(hardwarescope::ReadableTextColor(0x003366U, 0xFFFFFFU, light.text) == 0x003366U,
+        "an already-readable configured color remains unchanged");
+}
+
+void TestGameProfiles() {
+    using namespace hardwarescope;
+    AppSettings source{};
+    source.osd_position = OsdPosition::bottom_right;
+    source.osd_layout = OsdLayout::horizontal;
+    source.fps_separate_position = true;
+    source.fps_osd_position = OsdPosition::top_left;
+    source.pinned_sensor_ids = {42U, 43U};
+    source.pinned_sensor_count = 2U;
+    source.osd_graph_enabled = true;
+    source.osd_graph_sensor_ids = {42U, 43U};
+    source.osd_graph_sensor_count = 2U;
+    source.frame_budget_guide_enabled = true;
+    source.target_frames_per_second = 144U;
+    const auto profile = GameOverlayProfile::Capture(L"ExampleGame.exe", source);
+    AppSettings destination{};
+    profile.Apply(destination);
+    Expect(profile.Matches(L"examplegame.EXE") && destination.osd_position == OsdPosition::bottom_right
+        && destination.osd_layout == OsdLayout::horizontal && destination.fps_separate_position
+        && destination.pinned_sensor_count == 2U && destination.pinned_sensor_ids[1] == 43U
+        && destination.osd_graph_enabled && destination.osd_graph_sensor_count == 2U
+        && destination.frame_budget_guide_enabled && destination.target_frames_per_second == 144U,
+        "a game profile round-trips its bounded overlay configuration case-insensitively");
+
+    std::array<GameOverlayProfile, GameProfileStore::kMaximumProfiles> profiles{};
+    std::uint32_t count{};
+    Expect(UpsertGameProfile(profiles, count, profile) && count == 1U
+        && FindGameProfile(profiles, count, L"EXAMPLEGAME.exe") != nullptr,
+        "a game profile can be inserted and found");
+    auto replacement = profile;
+    replacement.osd_position = OsdPosition::bottom_left;
+    Expect(UpsertGameProfile(profiles, count, replacement) && count == 1U
+        && profiles[0].osd_position == OsdPosition::bottom_left,
+        "saving the same game updates rather than duplicates its profile");
+    Expect(RemoveGameProfile(profiles, count, L"examplegame.exe") && count == 0U,
+        "a game profile can be removed");
+    for (std::size_t index{}; index < profiles.size(); ++index) {
+        const auto name = L"Game" + std::to_wstring(index) + L".exe";
+        Expect(UpsertGameProfile(profiles, count, GameOverlayProfile::Capture(name.c_str(), source)),
+            "each bounded game-profile slot can be populated");
+    }
+    Expect(!UpsertGameProfile(profiles, count, GameOverlayProfile::Capture(L"Overflow.exe", source))
+        && count == profiles.size(), "a seventeenth game profile is rejected without overwriting an existing record");
+    profiles = {};
+    count = 0U;
+
+    Expect(UpsertGameProfile(profiles, count, replacement), "a profile can be restored for persistence testing");
+    const auto profile_path = std::filesystem::temp_directory_path()
+        / (L"HardwareScopeProfilesTest-" + std::to_wstring(GetCurrentProcessId()) + L".bin");
+    GameProfileStore store{profile_path};
+    std::array<GameOverlayProfile, GameProfileStore::kMaximumProfiles> loaded{};
+    std::uint32_t loaded_count{};
+    Expect(store.Save(profiles, count) && store.Load(loaded, loaded_count)
+        && loaded_count == 1U && loaded[0].Matches(L"ExampleGame.exe")
+        && loaded[0].osd_position == OsdPosition::bottom_left
+        && loaded[0].pinned_sensor_ids[1] == 43U
+        && loaded[0].frame_budget_guide_enabled && loaded[0].target_frames_per_second == 144U,
+        "the versioned game-profile store persists validated fixed-width records");
+    // v1 already reserved exactly three bytes. A legacy zero-reserved record
+    // must retain its preset and receive conservative guide defaults.
+    #pragma pack(push, 1)
+    struct LegacyDiskProfile final {
+        std::array<wchar_t, 64U> application{};
+        std::uint8_t osd_position{};
+        std::uint8_t osd_layout{};
+        std::uint8_t fps_separate_position{};
+        std::uint8_t fps_osd_position{};
+        std::uint8_t graph_enabled{};
+        std::array<std::uint8_t, 3U> reserved{};
+        std::array<std::uint64_t, AppSettings::kMaximumPinnedSensors> pinned_sensor_ids{};
+        std::uint32_t pinned_sensor_count{};
+        std::array<std::uint64_t, AppSettings::kMaximumGraphSensors> graph_sensor_ids{};
+        std::uint32_t graph_sensor_count{};
+    };
+    #pragma pack(pop)
+    struct LegacyHeader final {
+        std::uint32_t magic{0x46505348U};
+        std::uint32_t version{1U};
+        std::uint32_t record_size{sizeof(LegacyDiskProfile)};
+        std::uint32_t count{1U};
+    };
+    {
+        LegacyDiskProfile legacy{};
+        static_cast<void>(wcscpy_s(legacy.application.data(), legacy.application.size(), L"Legacy.exe"));
+        legacy.osd_position = static_cast<std::uint8_t>(OsdPosition::bottom_right);
+        std::ofstream legacy_stream(profile_path, std::ios::binary | std::ios::trunc);
+        const LegacyHeader header{};
+        legacy_stream.write(reinterpret_cast<const char*>(&header), sizeof(header));
+        legacy_stream.write(reinterpret_cast<const char*>(&legacy), sizeof(legacy));
+    }
+    loaded = {};
+    loaded_count = 0U;
+    Expect(store.Load(loaded, loaded_count) && loaded_count == 1U
+            && loaded[0].Matches(L"Legacy.exe") && !loaded[0].frame_budget_guide_enabled
+            && loaded[0].target_frames_per_second == 60U,
+        "a legacy zero-reserved v1 preset migrates without losing its configuration");
+    {
+        std::ofstream corrupt(profile_path, std::ios::binary | std::ios::trunc);
+        corrupt << "not a HardwareScope profile";
+    }
+    loaded_count = 99U;
+    Expect(!store.Load(loaded, loaded_count) && loaded_count == 0U,
+        "a corrupt or truncated game-profile header is rejected without partial state");
+    std::error_code profile_error;
+    std::filesystem::remove(profile_path, profile_error);
+}
+
+void TestSessionRecorder() {
+    using namespace hardwarescope;
+    const auto directory = std::filesystem::temp_directory_path()
+        / (L"HardwareScopeRecorderTest-" + std::to_wstring(GetCurrentProcessId()));
+    std::error_code error;
+    std::filesystem::remove_all(directory, error);
+    SessionRecorder recorder;
+    SessionRecordingOptions options{};
+    options.include_frame_samples = true;
+    options.target_frames_per_second = 144U;
+    options.process_id = 77U;
+    static_cast<void>(wcscpy_s(options.application.data(), options.application.size(), L"ExampleGame.exe"));
+    Expect(recorder.Start(directory, options), "a bounded diagnostic session starts in an explicit directory");
+    SensorSnapshot snapshot{};
+    snapshot.sequence = 1U;
+    snapshot.count = 1U;
+    snapshot.sensors[0].id = 42U;
+    snapshot.sensors[0].available = true;
+    snapshot.sensors[0].unit = SensorUnit::celsius;
+    snapshot.sensors[0].current = 55.5;
+    snapshot.sensors[0].minimum = 50.0;
+    snapshot.sensors[0].maximum = 60.0;
+    static_cast<void>(wcscpy_s(snapshot.sensors[0].name.data(), snapshot.sensors[0].name.size(), L"GPU \"Core\""));
+    static_cast<void>(wcscpy_s(snapshot.sensors[0].hardware.data(), snapshot.sensors[0].hardware.size(), L"Example GPU"));
+    FrameSampleBatch frames{};
+    frames.count = 1U;
+    frames.qpc_frequency = 10'000'000U;
+    frames.producer_instance = 123U;
+    frames.samples[0].sequence = 1U;
+    frames.samples[0].interval_end_qpc = 50'000U;
+    frames.samples[0].duration_nanoseconds = 6'944'444U;
+    frames.samples[0].segment_generation = 3U;
+    frames.samples[0].process_id = 77U;
+    frames.statistics.channel_available = true;
+    frames.statistics.capture_active = true;
+    frames.statistics.recent_presents = true;
+    frames.statistics.low_ready = true;
+    frames.statistics.process_id = 77U;
+    frames.statistics.segment_generation = 3U;
+    frames.statistics.last_sample_sequence = 1U;
+    frames.statistics.low_last_sample_sequence = 1U;
+    frames.statistics.evaluation_qpc = 50'000U;
+    frames.statistics.low_evaluation_qpc = 50'000U;
+    frames.statistics.low_interval_count = 1U;
+    frames.statistics.low_coverage_milliseconds = 7U;
+    frames.statistics.requested_window_milliseconds = 60'000U;
+    frames.statistics.achieved_coverage_milliseconds = 7U;
+    recorder.Submit(snapshot, &frames);
+    recorder.Stop();
+    std::filesystem::path path;
+    std::uintmax_t size{};
+    for (int attempt{}; attempt < 100; ++attempt) {
+        path = recorder.LastPath();
+        if (!path.empty() && std::filesystem::exists(path, error)) {
+            size = std::filesystem::file_size(path, error);
+            if (!error && !recorder.Recording() && size > 0U) break;
+        }
+        std::this_thread::sleep_for(std::chrono::milliseconds{10});
+    }
+    std::ifstream stream(path, std::ios::binary);
+    const std::string contents{std::istreambuf_iterator<char>{stream}, std::istreambuf_iterator<char>{}};
+    const auto frame_path = recorder.LastFramePath();
+    const auto metadata_path = recorder.LastMetadataPath();
+    std::ifstream frame_stream(frame_path, std::ios::binary);
+    const std::string frame_contents{
+        std::istreambuf_iterator<char>{frame_stream}, std::istreambuf_iterator<char>{}};
+    std::ifstream metadata_stream(metadata_path, std::ios::binary);
+    const std::string metadata_contents{
+        std::istreambuf_iterator<char>{metadata_stream}, std::istreambuf_iterator<char>{}};
+    Expect(!recorder.Recording() && contents.find("elapsed_ms,sensor_id") == 0U
+        && contents.find("GPU \"\"Core\"\"") != std::string::npos
+        && contents.find(",42,") != std::string::npos,
+        "the background recorder drains, flushes and closes a bounded escaped CSV session");
+    const auto record_columns = [&](const std::string_view prefix) {
+        const auto position = frame_contents.find(std::string{"\n"} + std::string{prefix});
+        if (position == std::string::npos) return std::size_t{};
+        const auto end = frame_contents.find('\n', position + 1U);
+        return 1U + static_cast<std::size_t>(std::count(
+            frame_contents.begin() + static_cast<std::ptrdiff_t>(position + 1U),
+            end == std::string::npos ? frame_contents.end()
+                                     : frame_contents.begin() + static_cast<std::ptrdiff_t>(end),
+            ','));
+    };
+    Expect(frame_contents.find("record_type,elapsed_ms") == 0U
+            && record_columns("F,") == 28U
+            && record_columns("E,") == 28U
+            && metadata_contents.find("format=HardwareScope.Session.v2") != std::string::npos
+            && metadata_contents.find("pre_recording_context=not_recorded") != std::string::npos,
+        "optional frame recording keeps exact 28-column rows, QPC identity and replay metadata");
+
+    const auto first_path = path;
+    Expect(recorder.Start(directory, options), "the same recorder can start a second independent session");
+    frames.samples[0].sequence = 1U;
+    recorder.Submit(snapshot, &frames);
+    recorder.Stop();
+    for (int attempt{}; attempt < 100 && recorder.Recording(); ++attempt)
+        std::this_thread::sleep_for(std::chrono::milliseconds{10});
+    const auto second_path = recorder.LastPath();
+    std::ifstream second_metadata_stream(recorder.LastMetadataPath(), std::ios::binary);
+    const std::string second_metadata{
+        std::istreambuf_iterator<char>{second_metadata_stream}, std::istreambuf_iterator<char>{}};
+    Expect(second_path != first_path && second_metadata.find("recorded_frames=1\n") != std::string::npos,
+        "rapid successive sessions use unique files and reset frame/replay counters");
+
+    SessionRecorder duration_limited{{64U * 1024U, 40U}};
+    Expect(duration_limited.Start(directory), "duration-limited recorder starts without requiring a sample");
+    for (int attempt{}; attempt < 100 && duration_limited.Recording(); ++attempt)
+        std::this_thread::sleep_for(std::chrono::milliseconds{10});
+    std::ifstream duration_metadata_stream(duration_limited.LastMetadataPath(), std::ios::binary);
+    const std::string duration_metadata{
+        std::istreambuf_iterator<char>{duration_metadata_stream}, std::istreambuf_iterator<char>{}};
+    Expect(!duration_limited.Recording()
+            && duration_metadata.find("stop_reason=duration_limit") != std::string::npos,
+        "wall-clock duration cap closes and finalizes even when no snapshots arrive");
+
+    SessionRecorder byte_limited{{4'096U, 60'000U}};
+    Expect(byte_limited.Start(directory), "minimum supported byte-limited session starts");
+    SensorSnapshot large{};
+    large.count = static_cast<std::uint32_t>(large.sensors.size());
+    for (std::uint32_t index{}; index < large.count; ++index) {
+        large.sensors[index].id = index + 1U;
+        large.sensors[index].available = true;
+        large.sensors[index].unit = SensorUnit::celsius;
+        static_cast<void>(wcscpy_s(large.sensors[index].name.data(), large.sensors[index].name.size(), L"Long diagnostic sensor name"));
+        static_cast<void>(wcscpy_s(large.sensors[index].hardware.data(), large.sensors[index].hardware.size(), L"Long diagnostic hardware name"));
+    }
+    byte_limited.Submit(large);
+    for (int attempt{}; attempt < 100 && byte_limited.Recording(); ++attempt)
+        std::this_thread::sleep_for(std::chrono::milliseconds{10});
+    const auto bounded_sensor = byte_limited.LastPath();
+    const auto bounded_metadata = byte_limited.LastMetadataPath();
+    const auto aggregate_size = std::filesystem::file_size(bounded_sensor, error)
+        + std::filesystem::file_size(bounded_metadata, error);
+    std::ifstream byte_metadata_stream(bounded_metadata, std::ios::binary);
+    const std::string byte_metadata{
+        std::istreambuf_iterator<char>{byte_metadata_stream}, std::istreambuf_iterator<char>{}};
+    Expect(!byte_limited.Recording() && aggregate_size <= 4'096U
+            && byte_metadata.find("stop_reason=byte_limit") != std::string::npos,
+        "byte cap includes headers and bounded final metadata and reports its stop reason");
+
+    SessionRecorder rejected;
+    Expect(!rejected.Start({}) && !rejected.Recording() && rejected.LastPath().empty(),
+        "a recording request without a destination is rejected without stale state");
+    SessionRecorder too_small{{1'024U, 100U}};
+    Expect(!too_small.Start(directory), "a cap too small for compatible headers and final metadata is rejected");
+
+    const auto blocked_directory = directory / L"not-a-directory";
+    {
+        std::ofstream blocker(blocked_directory, std::ios::binary | std::ios::trunc);
+        blocker << "file blocks directory creation";
+    }
+    SessionRecorder pending_failure;
+    Expect(pending_failure.Start(blocked_directory),
+        "an asynchronous recorder open failure is accepted for background processing");
+    for (int attempt{}; attempt < 100 && pending_failure.Recording(); ++attempt)
+        std::this_thread::sleep_for(std::chrono::milliseconds{10});
+    const bool restarted_before_acknowledgement = pending_failure.Start(directory);
+    Expect(restarted_before_acknowledgement && pending_failure.TakeFailure(),
+        "restarting the recorder cannot erase an unacknowledged prior failure");
+    pending_failure.Stop();
+    for (int attempt{}; attempt < 100 && pending_failure.Recording(); ++attempt)
+        std::this_thread::sleep_for(std::chrono::milliseconds{10});
+
+    SessionRecorder reconnect_recorder;
+    auto reconnect_store = std::make_unique<FrameSampleStore>();
+    std::uint64_t reconnect_sample_cursor{}, reconnect_loss_cursor{};
+    Expect(reconnect_recorder.Start(directory, options),
+        "same-producer reconnect recorder regression starts");
+    auto reconnect_batch = std::make_unique<FrameSampleBatch>();
+    reconnect_batch->producer_instance = 900U;
+    reconnect_batch->producer_changed = true;
+    reconnect_batch->qpc_frequency = 10'000'000U;
+    reconnect_batch->count = 3U;
+    reconnect_batch->statistics.channel_available = true;
+    reconnect_batch->statistics.process_id = 77U;
+    reconnect_batch->statistics.segment_generation = 1U;
+    reconnect_batch->statistics.low_ready = true;
+    reconnect_batch->statistics.low_interval_count = 3U;
+    reconnect_batch->statistics.low_last_sample_sequence = 3U;
+    for (std::size_t index{}; index < reconnect_batch->count; ++index) {
+        reconnect_batch->samples[index].sequence = index + 1U;
+        reconnect_batch->samples[index].process_id = 77U;
+        reconnect_batch->samples[index].segment_generation = 1U;
+        reconnect_batch->samples[index].interval_end_qpc = 1'000U + index;
+    }
+    reconnect_store->Publish(*reconnect_batch);
+    auto reconnect_drain = std::make_unique<FrameSampleBatch>();
+    reconnect_store->ReadSince(reconnect_sample_cursor, reconnect_loss_cursor, *reconnect_drain);
+    snapshot.sequence = 2U;
+    reconnect_recorder.Submit(snapshot, reconnect_drain.get());
+    reconnect_batch->producer_changed = true; // emulate the pre-fix bridge replay announcement
+    reconnect_batch->count = 4U;
+    reconnect_batch->samples[3] = reconnect_batch->samples[2];
+    reconnect_batch->samples[3].sequence = 4U;
+    reconnect_batch->samples[3].interval_end_qpc = 1'004U;
+    reconnect_batch->statistics.low_interval_count = 4U;
+    reconnect_batch->statistics.low_last_sample_sequence = 4U;
+    reconnect_store->Publish(*reconnect_batch);
+    reconnect_store->ReadSince(reconnect_sample_cursor, reconnect_loss_cursor, *reconnect_drain);
+    snapshot.sequence = 3U;
+    reconnect_recorder.Submit(snapshot, reconnect_drain.get());
+    reconnect_recorder.Stop();
+    for (int attempt{}; attempt < 100 && reconnect_recorder.Recording(); ++attempt)
+        std::this_thread::sleep_for(std::chrono::milliseconds{10});
+    std::ifstream reconnect_stream(reconnect_recorder.LastFramePath(), std::ios::binary);
+    const std::string reconnect_contents{
+        std::istreambuf_iterator<char>{reconnect_stream}, std::istreambuf_iterator<char>{}};
+    std::size_t recorded_frame_rows{};
+    for (auto position = reconnect_contents.find("\nF,"); position != std::string::npos;
+         position = reconnect_contents.find("\nF,", position + 1U)) ++recorded_frame_rows;
+    Expect(recorded_frame_rows == 4U
+            && reconnect_contents.find("\nE,") != std::string::npos
+            && reconnect_contents.rfind(",1\n") != std::string::npos,
+        "a recording spanning same-producer reconnect writes no duplicate frames and remains replay-ready");
+    std::filesystem::remove_all(directory, error);
 }
 
 void TestSensorViewModel() {
@@ -1051,6 +1630,538 @@ void TestRepairRegressions() {
     Expect(!IsKnownGameExecutable(L"Notes.exe", L"D:\\Games\\Notes.exe"), "generic Games directory is not sufficient game evidence");
 }
 
+void TestFrameSampleBridgeReconnect() {
+    using namespace hardwarescope;
+    wchar_t mapping_name[128]{};
+    static_cast<void>(swprintf_s(mapping_name, L"Local\\HardwareScope.FrameSamples.UnitTest.%lu",
+        GetCurrentProcessId()));
+    const auto mapping_handle = CreateFileMappingW(INVALID_HANDLE_VALUE, nullptr, PAGE_READWRITE,
+        0U, static_cast<DWORD>(sizeof(SharedFrameSampleMapping)), mapping_name);
+    Expect(mapping_handle != nullptr, "isolated frame bridge mapping is created");
+    if (mapping_handle == nullptr) return;
+    auto* const mapping = static_cast<SharedFrameSampleMapping*>(MapViewOfFile(
+        mapping_handle, FILE_MAP_ALL_ACCESS, 0U, 0U, sizeof(SharedFrameSampleMapping)));
+    Expect(mapping != nullptr, "isolated frame bridge mapping is writable");
+    if (mapping == nullptr) {
+        CloseHandle(mapping_handle);
+        return;
+    }
+    std::memset(mapping, 0, sizeof(*mapping));
+    LARGE_INTEGER frequency{}, now{};
+    QueryPerformanceFrequency(&frequency);
+    QueryPerformanceCounter(&now);
+    mapping->magic = kFrameSampleBridgeMagic;
+    mapping->version = kFrameSampleBridgeVersion;
+    mapping->header_size = static_cast<std::uint32_t>(offsetof(SharedFrameSampleMapping, records));
+    mapping->record_size = sizeof(SharedFrameSample);
+    mapping->capacity = kFrameSampleBridgeCapacity;
+    mapping->qpc_frequency = static_cast<std::uint64_t>(frequency.QuadPart);
+    mapping->producer_instance = 111U;
+    static_cast<void>(InterlockedExchange64(&mapping->producer_heartbeat_qpc, now.QuadPart));
+
+    const auto publish = [&](const std::uint64_t sequence, const bool valid = true) noexcept {
+        auto& record = mapping->records[(sequence - 1U) % mapping->records.size()];
+        record.interval_end_qpc = sequence * 100U;
+        record.duration_nanoseconds = 10'000'000U + sequence;
+        record.segment_generation = 1U;
+        record.opaque_stream_token = 7U;
+        record.flags = sequence == 1U ? kFrameSampleSegmentStart : 0U;
+        record.process_id = 77U;
+        static_cast<void>(InterlockedExchange64(&record.publication_stamp,
+            valid ? static_cast<LONG64>(sequence * 2U) : 0));
+        static_cast<void>(InterlockedExchange64(&mapping->write_sequence,
+            static_cast<LONG64>(sequence)));
+    };
+    const auto publish_statistics = [&](const std::uint32_t fps) noexcept {
+        static_cast<void>(InterlockedIncrement64(&mapping->statistics_sequence));
+        mapping->statistics.capture_active = 1U;
+        mapping->statistics.recent_presents = 1U;
+        mapping->statistics.low_ready = 1U;
+        mapping->statistics.frames_per_second = fps;
+        mapping->statistics.process_id = 77U;
+        mapping->statistics.segment_generation = 1U;
+        mapping->statistics.evaluation_qpc = static_cast<std::uint64_t>(now.QuadPart);
+        mapping->statistics.last_interval_qpc = 300U;
+        static_cast<void>(InterlockedIncrement64(&mapping->statistics_sequence));
+    };
+
+    publish(1U);
+    publish(2U);
+    publish(3U);
+    publish_statistics(144U);
+    {
+        FrameSampleBridgeClient client{
+            mapping_name, std::chrono::milliseconds{0}, std::chrono::seconds{5}};
+        auto collected = std::make_unique<FrameSampleBatch>();
+        Expect(client.Collect(*collected) && collected->producer_changed && collected->count == 3U
+                && collected->lost_samples == 0U && collected->statistics.frames_per_second == 144U,
+            "initial isolated frame bridge connection drains retained records and fresh statistics");
+
+        client.Close();
+        publish(4U);
+        publish(5U);
+        static_cast<void>(InterlockedIncrement64(&mapping->statistics_sequence)); // writer contention
+        Expect(client.Collect(*collected) && !collected->producer_changed
+                && collected->count == 2U && collected->samples[0].sequence == 4U
+                && collected->samples[1].sequence == 5U && collected->lost_samples == 0U,
+            "same-producer reconnect resumes after the prior cursor without replay or fabricated loss");
+        Expect(collected->statistics.channel_available
+                && collected->statistics.frames_per_second == 144U,
+            "brief statistics seqlock contention retains the bounded same-producer last-good value");
+        static_cast<void>(InterlockedIncrement64(&mapping->statistics_sequence));
+
+        static_cast<void>(InterlockedExchange64(&mapping->producer_heartbeat_qpc, 1));
+        Expect(!client.Collect(*collected), "stale frame producer heartbeat disconnects the transport");
+        QueryPerformanceCounter(&now);
+        static_cast<void>(InterlockedExchange64(&mapping->producer_heartbeat_qpc, now.QuadPart));
+        Expect(client.Collect(*collected) && !collected->producer_changed
+                && collected->count == 0U && collected->lost_samples == 0U,
+            "heartbeat recovery reconnects to the same producer without replaying retained frames");
+
+        client.Close();
+        publish(6U, false);
+        publish(7U);
+        Expect(client.Collect(*collected) && collected->count == 1U
+                && collected->samples[0].sequence == 7U && collected->lost_samples == 1U,
+            "same-producer reconnect reports an unread invalid record once and continues forward");
+
+        client.Close();
+        constexpr std::uint64_t overwritten_latest = kFrameSampleBridgeCapacity + 12U;
+        for (std::uint64_t sequence = 13U; sequence <= overwritten_latest; ++sequence)
+            publish(sequence);
+        QueryPerformanceCounter(&now);
+        static_cast<void>(InterlockedExchange64(&mapping->producer_heartbeat_qpc, now.QuadPart));
+        Expect(client.Collect(*collected) && collected->count == kFrameSampleBridgeCapacity
+                && collected->samples[0].sequence == 13U
+                && collected->samples[collected->count - 1U].sequence == overwritten_latest
+                && collected->lost_samples == 5U,
+            "same-producer reconnect clamps to the retained ring and reports exact overwrite loss");
+
+        client.Close();
+        mapping->producer_instance = 222U;
+        publish(1U);
+        static_cast<void>(InterlockedIncrement64(&mapping->statistics_sequence));
+        QueryPerformanceCounter(&now);
+        static_cast<void>(InterlockedExchange64(&mapping->producer_heartbeat_qpc, now.QuadPart));
+        Expect(client.Collect(*collected) && collected->producer_changed
+                && collected->count == 1U && collected->samples[0].sequence == 1U
+                && collected->lost_samples == 0U,
+            "a genuinely new producer rebases its lower sequence without charging loss");
+        Expect(!collected->statistics.channel_available,
+            "statistics cached for the prior producer are never reused after an identity change");
+    }
+
+    // Use a separate short-grace reader so expiration coverage is deterministic
+    // without making the reconnect success path sensitive to scheduler pauses.
+    static_cast<void>(InterlockedIncrement64(&mapping->statistics_sequence));
+    publish_statistics(200U);
+    {
+        FrameSampleBridgeClient expiring_client{
+            mapping_name, std::chrono::milliseconds{0}, std::chrono::milliseconds{1}};
+        auto collected = std::make_unique<FrameSampleBatch>();
+        Expect(expiring_client.Collect(*collected)
+                && collected->statistics.frames_per_second == 200U,
+            "short-grace statistics reader captures a coherent baseline");
+        static_cast<void>(InterlockedIncrement64(&mapping->statistics_sequence));
+        std::this_thread::sleep_for(std::chrono::milliseconds{20});
+        Expect(expiring_client.Collect(*collected)
+                && !collected->statistics.channel_available,
+            "last-good frame statistics expire after their bounded contention grace period");
+        mapping->statistics.frames_per_second = 240U;
+        static_cast<void>(InterlockedIncrement64(&mapping->statistics_sequence));
+        Expect(expiring_client.Collect(*collected)
+                && collected->statistics.channel_available
+                && collected->statistics.frames_per_second == 240U,
+            "a coherent statistics publication recovers immediately after cache expiry");
+    }
+
+    auto duplicate_guard = std::make_unique<FrameSampleStore>();
+    auto batch = std::make_unique<FrameSampleBatch>();
+    batch->producer_instance = 500U;
+    batch->producer_changed = true;
+    batch->count = 3U;
+    for (std::size_t index{}; index < batch->count; ++index)
+        batch->samples[index].sequence = index + 1U;
+    duplicate_guard->Publish(*batch);
+    batch->producer_changed = true; // defensive coverage for an older reconnecting client
+    batch->count = 4U;
+    batch->samples[3].sequence = 4U;
+    duplicate_guard->Publish(*batch);
+    std::uint64_t sample_cursor{}, loss_cursor{};
+    auto drained = std::make_unique<FrameSampleBatch>();
+    duplicate_guard->ReadSince(sample_cursor, loss_cursor, *drained);
+    Expect(drained->count == 4U && drained->samples[0].sequence == 1U
+            && drained->samples[3].sequence == 4U && drained->lost_samples == 0U,
+        "same-producer duplicate defense preserves unread records and forwards only new sequences");
+    batch->Reset();
+    batch->producer_instance = 501U;
+    batch->producer_changed = true;
+    batch->count = 1U;
+    batch->samples[0].sequence = 1U;
+    duplicate_guard->Publish(*batch);
+    duplicate_guard->ReadSince(sample_cursor, loss_cursor, *drained);
+    Expect(drained->count == 1U && drained->samples[0].sequence == 1U
+            && drained->lost_samples == 0U,
+        "duplicate defense accepts a lower sequence from a genuinely new producer");
+
+    UnmapViewOfFile(mapping);
+    CloseHandle(mapping_handle);
+}
+
+void TestPerFrameTelemetry() {
+    using namespace hardwarescope;
+    AppSettings frame_graph_settings;
+    frame_graph_settings.osd_graph_sensor_ids = {42U, kFpsFrameTimeSensorId, 0U, 0U};
+    frame_graph_settings.osd_graph_sensor_count = 2U;
+    frame_graph_settings.Normalize();
+    Expect(frame_graph_settings.osd_graph_sensor_count == 1U
+        && frame_graph_settings.osd_graph_sensor_ids[0] == kFpsFrameTimeSensorId,
+        "per-frame frametime source remains exclusive from aggregate graph lines");
+    Expect(!FrameLowReady(99U, 5'000.0), "1% low waits for 100 eligible intervals");
+    Expect(!FrameLowReady(150U, 4'999.0), "1% low waits for five seconds of eligible coverage");
+    Expect(FrameLowReady(150U, 5'000.0), "1% low readiness requires both count and coverage");
+    Expect(std::abs(FrameBudgetMilliseconds(60U) - 16.6666667) < 0.0001
+            && std::abs(FrameBudgetMilliseconds(120U) - 8.3333333) < 0.0001
+            && std::abs(FrameBudgetMilliseconds(144U) - 6.9444444) < 0.0001
+            && std::abs(FrameBudgetMilliseconds(240U) - 4.1666667) < 0.0001,
+        "target FPS converts to exact independent millisecond budgets");
+    Expect(sizeof(SharedFrameSample) == 48U && kFrameSampleBridgeCapacity == 4'096U,
+        "versioned frame transport keeps its bounded 48-byte record layout");
+    Expect(kFrameSampleBridgeVersion == 2U && FrameGraphHistory::kCapacity >= 360U * 300U,
+        "v2 transport and graph storage cover 360 FPS long views within explicit bounds");
+
+    auto history = std::make_unique<FrameGraphHistory>();
+    auto batch = std::make_unique<FrameSampleBatch>();
+    constexpr std::uint64_t frequency = 1'000'000U;
+    constexpr std::uint64_t step = frequency / 165U;
+    std::uint64_t qpc = frequency;
+    std::uint64_t sequence{};
+    bool spike_written{};
+    for (std::size_t frame{}; frame < 4'950U; ++frame) {
+        if (batch->count == batch->samples.size()) {
+            batch->qpc_frequency = frequency;
+            batch->statistics.channel_available = true;
+            batch->statistics.capture_active = true;
+            batch->statistics.evaluation_qpc = qpc;
+            batch->statistics.last_interval_qpc = qpc;
+            history->Append(*batch);
+            batch->Reset();
+        }
+        qpc += step;
+        const bool spike = frame == 2'475U;
+        auto& sample = batch->samples[batch->count++];
+        sample.sequence = ++sequence;
+        sample.interval_end_qpc = qpc;
+        sample.duration_nanoseconds = spike ? 60'000'000U : 6'060'000U;
+        sample.segment_generation = 1U;
+        sample.flags = frame == 0U ? kFrameSampleSegmentStart : 0U;
+        spike_written = spike_written || spike;
+    }
+    batch->qpc_frequency = frequency;
+    batch->statistics.channel_available = true;
+    batch->statistics.capture_active = true;
+    batch->statistics.low_ready = true;
+    batch->statistics.interval_count = 4'950U;
+    batch->statistics.achieved_coverage_milliseconds = 30'000U;
+    batch->statistics.evaluation_qpc = qpc;
+    batch->statistics.last_interval_qpc = qpc;
+    history->Append(*batch);
+    std::array<FrameEnvelopeBucket, 240U> envelope{};
+    Expect(spike_written && history->BuildEnvelope(30U, qpc, envelope) != 0U,
+        "165 FPS history builds a 240-pixel envelope");
+    double maximum{};
+    for (const auto& bucket_value : envelope) {
+        if (bucket_value.has_data) maximum = std::max(maximum, bucket_value.maximum_milliseconds);
+    }
+    Expect(maximum >= 60.0, "a single 60 ms hitch survives per-pixel downsampling");
+
+    auto store = std::make_unique<FrameSampleStore>();
+    batch->Reset();
+    for (std::size_t index{}; index < batch->samples.size(); ++index) {
+        batch->samples[index].sequence = index + 1U;
+    }
+    batch->count = batch->samples.size();
+    batch->qpc_frequency = frequency;
+    store->Publish(*batch);
+    batch->Reset();
+    for (std::size_t index{}; index < 1'000U; ++index) {
+        batch->samples[index].sequence = 4'097U + index;
+    }
+    batch->count = 1'000U;
+    batch->qpc_frequency = frequency;
+    store->Publish(*batch);
+    std::uint64_t sample_cursor{};
+    std::uint64_t loss_cursor{};
+    auto drained = std::make_unique<FrameSampleBatch>();
+    store->ReadSince(sample_cursor, loss_cursor, *drained);
+    Expect(drained->count == FrameSampleStore::kCapacity && drained->lost_samples == 1'000U,
+        "app-side ring reports exact overwrite loss instead of hiding it");
+
+    auto loss_history = std::make_unique<FrameGraphHistory>();
+    batch->Reset();
+    batch->qpc_frequency = frequency;
+    batch->statistics.channel_available = true;
+    batch->statistics.process_id = 10U;
+    batch->count = 1U;
+    batch->samples[0].sequence = 10U;
+    batch->samples[0].process_id = 10U;
+    batch->samples[0].segment_generation = 1U;
+    batch->samples[0].interval_end_qpc = frequency;
+    loss_history->Append(*batch);
+    batch->Reset();
+    batch->qpc_frequency = frequency;
+    batch->statistics.channel_available = true;
+    batch->statistics.process_id = 10U;
+    batch->lost_samples = 2U;
+    batch->count = 1U;
+    batch->samples[0].sequence = 13U;
+    batch->samples[0].process_id = 10U;
+    batch->samples[0].segment_generation = 1U;
+    batch->samples[0].interval_end_qpc = frequency + 1U;
+    loss_history->Append(*batch);
+    Expect(loss_history->CumulativeLoss() == 2U,
+        "reported loss and the matching service sequence gap are charged exactly once");
+
+    auto within_batch_loss = std::make_unique<FrameGraphHistory>();
+    batch->Reset();
+    batch->qpc_frequency = frequency;
+    batch->statistics.channel_available = true;
+    batch->count = 1U;
+    batch->samples[0].sequence = 10U;
+    batch->samples[0].process_id = 10U;
+    batch->samples[0].segment_generation = 1U;
+    batch->samples[0].interval_end_qpc = frequency;
+    within_batch_loss->Append(*batch);
+    batch->Reset();
+    batch->qpc_frequency = frequency;
+    batch->statistics.channel_available = true;
+    batch->lost_samples = 1U;
+    batch->count = 2U;
+    batch->samples[0].sequence = 11U;
+    batch->samples[0].process_id = 10U;
+    batch->samples[0].segment_generation = 1U;
+    batch->samples[0].interval_end_qpc = frequency + 100'000U;
+    batch->samples[1].sequence = 13U;
+    batch->samples[1].process_id = 10U;
+    batch->samples[1].segment_generation = 1U;
+    batch->samples[1].interval_end_qpc = frequency + 200'000U;
+    within_batch_loss->Append(*batch);
+    std::array<FrameEnvelopeBucket, 16U> loss_envelope{};
+    static_cast<void>(within_batch_loss->BuildEnvelope(
+        1U, frequency + 200'000U, loss_envelope));
+    const auto continuity_breaks = std::count_if(
+        loss_envelope.begin(), loss_envelope.end(), [](const FrameEnvelopeBucket& bucket) noexcept {
+            return bucket.has_data && bucket.break_before;
+        });
+    Expect(within_batch_loss->CumulativeLoss() == 1U && continuity_breaks == 1,
+        "a later hole in one batch is counted once and creates one continuity break");
+    Expect(!within_batch_loss->BreakBefore(1U) && within_batch_loss->BreakBefore(2U),
+        "an in-batch loss break is placed on the exact sample after the service-sequence hole");
+
+    batch->Reset();
+    batch->qpc_frequency = frequency;
+    batch->statistics.channel_available = true;
+    batch->lost_samples = 3U;
+    batch->count = 3U;
+    batch->samples[0].sequence = 14U;
+    batch->samples[1].sequence = 16U;
+    batch->samples[2].sequence = 19U;
+    for (std::size_t index{}; index < batch->count; ++index) {
+        batch->samples[index].process_id = 10U;
+        batch->samples[index].segment_generation = 1U;
+        batch->samples[index].interval_end_qpc = batch->samples[index].sequence;
+    }
+    within_batch_loss->Append(*batch);
+    Expect(within_batch_loss->CumulativeLoss() == 4U,
+        "reported credit is consumed across multiple later holes in the same batch");
+    Expect(!within_batch_loss->BreakBefore(3U) && within_batch_loss->BreakBefore(4U)
+            && within_batch_loss->BreakBefore(5U),
+        "multiple holes create breaks only at each exact discontinuous service sequence");
+
+    auto tail_loss = std::make_unique<FrameGraphHistory>();
+    batch->Reset();
+    batch->qpc_frequency = frequency;
+    batch->count = 1U;
+    batch->samples[0].sequence = 10U;
+    batch->samples[0].process_id = 10U;
+    tail_loss->Append(*batch);
+    batch->Reset();
+    batch->qpc_frequency = frequency;
+    batch->lost_samples = 1U;
+    batch->count = 1U;
+    batch->samples[0].sequence = 11U;
+    batch->samples[0].process_id = 10U;
+    tail_loss->Append(*batch);
+    batch->Reset();
+    batch->qpc_frequency = frequency;
+    batch->count = 1U;
+    batch->samples[0].sequence = 13U;
+    batch->samples[0].process_id = 10U;
+    tail_loss->Append(*batch);
+    Expect(tail_loss->CumulativeLoss() == 1U && !tail_loss->BreakBefore(1U)
+            && tail_loss->BreakBefore(2U),
+        "loss reported at a batch tail creates one break at the next batch's exact hole");
+    batch->Reset();
+    batch->qpc_frequency = frequency;
+    batch->lost_samples = 1U;
+    batch->count = 1U;
+    batch->samples[0].sequence = 14U;
+    batch->samples[0].process_id = 10U;
+    tail_loss->Append(*batch);
+    batch->Reset();
+    batch->qpc_frequency = frequency;
+    batch->count = 1U;
+    batch->samples[0].sequence = 15U;
+    batch->samples[0].process_id = 10U;
+    tail_loss->Append(*batch);
+    batch->samples[0].sequence = 17U;
+    tail_loss->Append(*batch);
+    Expect(tail_loss->CumulativeLoss() == 3U && !tail_loss->BreakBefore(3U)
+            && !tail_loss->BreakBefore(4U) && tail_loss->BreakBefore(5U),
+        "unmatched credit expires without an early break and cannot hide a later exact gap");
+
+    auto loss_only = std::make_unique<FrameGraphHistory>();
+    batch->Reset();
+    batch->qpc_frequency = frequency;
+    batch->count = 1U;
+    batch->samples[0].sequence = 20U;
+    batch->samples[0].process_id = 10U;
+    loss_only->Append(*batch);
+    batch->Reset();
+    batch->qpc_frequency = frequency;
+    batch->lost_samples = 1U;
+    loss_only->Append(*batch);
+    batch->Reset();
+    batch->qpc_frequency = frequency;
+    batch->count = 1U;
+    batch->samples[0].sequence = 22U;
+    batch->samples[0].process_id = 10U;
+    loss_only->Append(*batch);
+    Expect(loss_only->CumulativeLoss() == 1U && !loss_only->BreakBefore(0U)
+            && loss_only->BreakBefore(1U),
+        "a loss-only batch defers its visual break until the following sequence hole");
+
+    auto no_prior_sequence = std::make_unique<FrameGraphHistory>();
+    batch->Reset();
+    batch->qpc_frequency = frequency;
+    batch->lost_samples = 1U;
+    batch->count = 2U;
+    batch->samples[0].sequence = 30U;
+    batch->samples[1].sequence = 31U;
+    batch->samples[0].process_id = batch->samples[1].process_id = 10U;
+    no_prior_sequence->Append(*batch);
+    Expect(no_prior_sequence->CumulativeLoss() == 1U
+            && !no_prior_sequence->BreakBefore(0U) && !no_prior_sequence->BreakBefore(1U),
+        "reported loss with no prior sequence does not invent a represented graph edge");
+    batch->Reset();
+    batch->qpc_frequency = frequency;
+    batch->statistics.channel_available = true;
+    batch->statistics.process_id = 10U;
+    batch->lost_samples = 10U;
+    loss_history->Append(*batch);
+    batch->Reset();
+    batch->qpc_frequency = frequency;
+    batch->statistics.channel_available = true;
+    batch->statistics.process_id = 10U;
+    batch->count = 1U;
+    batch->samples[0].sequence = 24U;
+    batch->samples[0].process_id = 10U;
+    batch->samples[0].segment_generation = 1U;
+    batch->samples[0].interval_end_qpc = frequency + 2U;
+    loss_history->Append(*batch);
+    Expect(loss_history->CumulativeLoss() == 12U,
+        "reported loss credit survives an empty batch and de-duplicates the next gap");
+    batch->Reset();
+    batch->qpc_frequency = frequency;
+    batch->statistics.channel_available = true;
+    batch->statistics.process_id = 10U;
+    batch->lost_samples = 2U;
+    batch->count = 1U;
+    batch->samples[0].sequence = 25U;
+    batch->samples[0].process_id = 10U;
+    batch->samples[0].segment_generation = 1U;
+    batch->samples[0].interval_end_qpc = frequency + 3U;
+    loss_history->Append(*batch);
+    Expect(loss_history->CumulativeLoss() == 14U,
+        "an independently reported loss without a sequence gap is still visible exactly once");
+    const auto same_game_count = loss_history->Count();
+    batch->Reset();
+    batch->qpc_frequency = frequency;
+    batch->producer_instance = 2U;
+    batch->producer_changed = true;
+    batch->statistics.channel_available = true;
+    batch->statistics.process_id = 10U;
+    batch->count = 1U;
+    batch->samples[0].sequence = 1U;
+    batch->samples[0].process_id = 10U;
+    batch->samples[0].segment_generation = 1U;
+    batch->samples[0].interval_end_qpc = frequency + 4U;
+    loss_history->Append(*batch);
+    Expect(loss_history->Count() == same_game_count + 1U,
+        "a service restart preserves same-game graph history while breaking continuity");
+
+    auto restart_store = std::make_unique<FrameSampleStore>();
+    batch->Reset();
+    batch->producer_instance = 1U;
+    batch->count = 1U;
+    batch->samples[0].sequence = 99U;
+    restart_store->Publish(*batch);
+    std::uint64_t restart_cursor{};
+    std::uint64_t restart_loss_cursor{};
+    restart_store->ReadSince(restart_cursor, restart_loss_cursor, *drained);
+    batch->Reset();
+    batch->producer_instance = 2U;
+    batch->producer_changed = true;
+    batch->count = 1U;
+    batch->samples[0].sequence = 1U;
+    restart_store->Publish(*batch);
+    restart_store->ReadSince(restart_cursor, restart_loss_cursor, *drained);
+    Expect(drained->count == 1U && drained->samples[0].sequence == 1U && drained->lost_samples == 0U,
+        "a service generation restart rebases immediately without cursor underflow or invented loss");
+
+    auto mixed_games = std::make_unique<FrameGraphHistory>();
+    batch->Reset();
+    batch->qpc_frequency = frequency;
+    batch->statistics.channel_available = true;
+    batch->statistics.process_id = 22U;
+    batch->count = 2U;
+    batch->samples[0].sequence = 1U;
+    batch->samples[0].process_id = 11U;
+    batch->samples[0].segment_generation = 1U;
+    batch->samples[0].interval_end_qpc = 100U;
+    batch->samples[1].sequence = 2U;
+    batch->samples[1].process_id = 22U;
+    batch->samples[1].segment_generation = 2U;
+    batch->samples[1].interval_end_qpc = 200U;
+    mixed_games->Append(*batch);
+    Expect(mixed_games->Count() == 1U,
+        "a mixed transition batch clears the prior game's frame instead of relabeling it");
+
+    auto long_history = std::make_unique<FrameGraphHistory>();
+    auto long_batch = std::make_unique<FrameSampleBatch>();
+    constexpr std::uint64_t long_step = frequency / 240U;
+    std::uint64_t long_qpc{};
+    std::uint64_t long_sequence{};
+    for (std::size_t frame{}; frame < 72'000U; ++frame) {
+        auto& sample = long_batch->samples[long_batch->count++];
+        sample.sequence = ++long_sequence;
+        sample.process_id = 42U;
+        sample.segment_generation = 1U;
+        sample.interval_end_qpc = (long_qpc += long_step);
+        sample.duration_nanoseconds = 4'166'667U;
+        if (long_batch->count == long_batch->samples.size() || frame + 1U == 72'000U) {
+            long_batch->qpc_frequency = frequency;
+            long_batch->statistics.channel_available = true;
+            long_batch->statistics.process_id = 42U;
+            long_history->Append(*long_batch);
+            long_batch->Reset();
+        }
+    }
+    Expect(long_history->Count() == 72'000U
+            && long_history->RetainedCoverageMilliseconds() >= 299'000U,
+        "240 FPS retains a truthful five-minute graph window without the old 16K truncation");
+}
+
 void BenchmarkSnapshotStore() {
     hardwarescope::SnapshotStore store;
     hardwarescope::SensorSnapshot snapshot{};
@@ -1078,8 +2189,12 @@ int main() {
     TestGraphHistory();
     TestGraphOutageClock();
     TestFpsEventFreshness();
+    TestPresentMonFlushKeepalive();
+    TestPresentMonRestartThrottle();
+    TestPresentMonSnapshotOrdering();
     TestSettingsStore();
     TestOsdModel();
+    TestHotspotOsd();
     TestProcessorUsageMath();
     TestStorageTemperatureValidation();
     TestGpuTemperatureValidation();
@@ -1092,12 +2207,16 @@ int main() {
     TestStartupCommand();
     TestServiceBinaryPath();
     TestUiPalettes();
+    TestGameProfiles();
+    TestSessionRecorder();
     TestSensorViewModel();
     TestUpdateManifestAndVerification();
     TestVerifiedFileLock();
     TestMonitoringControl();
     TestLegacySettingsMigration();
     TestRepairRegressions();
+    TestFrameSampleBridgeReconnect();
+    TestPerFrameTelemetry();
     TestSensorExplanations();
     BenchmarkSnapshotStore();
     if (failures != 0) {

@@ -63,6 +63,7 @@ struct DialogState final {
     HWND window{};
     AppSettings draft{};
     const SensorSnapshot* snapshot{};
+    GamingSettingsContext gaming{};
     HFONT font{};
     HBRUSH background_brush{};
     HBRUSH field_brush{};
@@ -98,6 +99,7 @@ struct DialogState final {
     HWND import_settings{};
     std::shared_ptr<SettingsTransfer> transfer;
     HWND show_osd{};
+    HWND osd_hotkey{};
     HWND position{};
     HWND layout{};
     HWND opacity{};
@@ -114,8 +116,12 @@ struct DialogState final {
     HWND fps_color{};
     HWND fps_scale{};
     HWND fps_one_percent_low{};
+    HWND frame_budget_guide{};
+    HWND target_fps{};
+    HWND record_frame_samples{};
     HWND graph_enabled{};
     HWND graph_sources{};
+    HWND graph_help{};
     HWND graph_scale_mode{};
     HWND graph_custom_minimum{};
     HWND graph_custom_maximum{};
@@ -462,15 +468,60 @@ HWND GraphSourceList(DialogState& state, const int y, const int page) {
             state.draft.osd_graph_sensor_ids.begin() + state.draft.osd_graph_sensor_count,
             id) != state.draft.osd_graph_sensor_ids.begin() + state.draft.osd_graph_sensor_count;
     };
+    for (std::uint32_t selected{}; selected < state.draft.osd_graph_sensor_count; ++selected) {
+        const auto id = state.draft.osd_graph_sensor_ids[selected];
+        bool present{};
+        for (std::uint32_t index{}; state.snapshot != nullptr && index < state.snapshot->count; ++index) {
+            if (state.snapshot->sensors[index].id == id) {
+                present = true;
+                break;
+            }
+        }
+        if (present) continue;
+        const auto label = L"★  Sensor " + std::to_wstring(id) + L"  (currently unavailable)";
+        const auto item = SendMessageW(control, LB_ADDSTRING, 0, reinterpret_cast<LPARAM>(label.c_str()));
+        if (item == LB_ERR || item == LB_ERRSPACE) continue;
+        SendMessageW(control, LB_SETITEMDATA, static_cast<WPARAM>(item), static_cast<LPARAM>(id));
+        SendMessageW(control, LB_SETSEL, TRUE, item);
+    }
+    const std::array<std::pair<std::uint64_t, const wchar_t*>, 3U> fps_sources{{
+        {kFpsFrameTimeSensorId, L"Frame time  —  per-frame game capture"},
+        {kFpsSensorId, L"Frame rate  —  game capture"},
+        {kFpsOnePercentLowSensorId, L"1% low frame rate  —  rolling game capture"},
+    }};
+    for (const auto& [id, name] : fps_sources) {
+        bool present{};
+        for (std::uint32_t index{}; state.snapshot != nullptr && index < state.snapshot->count; ++index) {
+            if (state.snapshot->sensors[index].id == id) { present = true; break; }
+        }
+        if (present) continue;
+        bool already_listed{};
+        const auto existing = static_cast<int>(SendMessageW(control, LB_GETCOUNT, 0, 0));
+        for (int index{}; index < existing; ++index) {
+            if (static_cast<std::uint64_t>(SendMessageW(control, LB_GETITEMDATA, index, 0)) == id) {
+                already_listed = true;
+                break;
+            }
+        }
+        if (already_listed) continue;
+        std::wstring label = is_selected(id) ? L"★  " : L"   ";
+        label += name;
+        label += L"  (currently unavailable)";
+        const auto item = SendMessageW(control, LB_ADDSTRING, 0, reinterpret_cast<LPARAM>(label.c_str()));
+        if (item == LB_ERR || item == LB_ERRSPACE) continue;
+        SendMessageW(control, LB_SETITEMDATA, static_cast<WPARAM>(item), static_cast<LPARAM>(id));
+        SendMessageW(control, LB_SETSEL, is_selected(id) ? TRUE : FALSE, item);
+    }
     // Keep active series at the top. A long hardware inventory should never hide
     // the sensors that are already feeding the graph.
     for (const bool selected_pass : {true, false}) {
         for (std::uint32_t index{}; state.snapshot != nullptr && index < state.snapshot->count; ++index) {
             const auto& sensor = state.snapshot->sensors[index];
             const auto selected = is_selected(sensor.id);
-            if (!sensor.available || selected != selected_pass) continue;
+            if ((!sensor.available && !selected) || selected != selected_pass) continue;
             std::wstring label = selected ? L"★  " : L"   ";
             label += sensor.name.data();
+            if (!sensor.available) label += L"  (currently unavailable)";
             label += L"  —  ";
             label += sensor.hardware.data();
             const auto item = SendMessageW(control, LB_ADDSTRING, 0, reinterpret_cast<LPARAM>(label.c_str()));
@@ -510,16 +561,43 @@ void EnforceGraphSelection(DialogState& state) noexcept {
     const auto caret_id = static_cast<std::uint64_t>(SendMessageW(state.graph_sources, LB_GETITEMDATA, caret, 0));
     const auto* caret_sensor = SnapshotSensor(state, caret_id);
     const auto count = static_cast<int>(SendMessageW(state.graph_sources, LB_GETSELCOUNT, 0, 0));
-    bool invalid = count > static_cast<int>(AppSettings::kMaximumGraphSensors);
     const auto items = static_cast<int>(SendMessageW(state.graph_sources, LB_GETCOUNT, 0, 0));
-    for (int item{}; !invalid && item < items; ++item) {
+    bool frame_time_already_selected{};
+    for (int item{}; item < items; ++item) {
+        if (item != caret && SendMessageW(state.graph_sources, LB_GETSEL, item, 0) > 0
+            && static_cast<std::uint64_t>(SendMessageW(state.graph_sources, LB_GETITEMDATA, item, 0)) == kFpsFrameTimeSensorId) {
+            frame_time_already_selected = true;
+            break;
+        }
+    }
+    if (caret_id == kFpsFrameTimeSensorId && count > 1) {
+        for (int item{}; item < items; ++item) {
+            if (item != caret) SendMessageW(state.graph_sources, LB_SETSEL, FALSE, item);
+        }
+        if (state.graph_help != nullptr) SetWindowTextW(state.graph_help, L"The per-frame frametime graph uses its own hitch-preserving renderer.");
+        return;
+    }
+    if (frame_time_already_selected) {
+        SendMessageW(state.graph_sources, LB_SETSEL, FALSE, caret);
+        if (state.graph_help != nullptr) SetWindowTextW(state.graph_help, L"Frame time must be graphed by itself.");
+        static_cast<void>(MessageBeep(MB_ICONINFORMATION));
+        return;
+    }
+    bool too_many = count > static_cast<int>(AppSettings::kMaximumGraphSensors);
+    bool mixed_units{};
+    for (int item{}; !mixed_units && item < items; ++item) {
         if (item == caret || SendMessageW(state.graph_sources, LB_GETSEL, item, 0) <= 0) continue;
         const auto id = static_cast<std::uint64_t>(SendMessageW(state.graph_sources, LB_GETITEMDATA, item, 0));
         const auto* sensor = SnapshotSensor(state, id);
-        invalid = caret_sensor != nullptr && sensor != nullptr && caret_sensor->unit != sensor->unit;
+        mixed_units = caret_sensor != nullptr && sensor != nullptr && caret_sensor->unit != sensor->unit;
     }
-    if (!invalid) return;
+    if (!too_many && !mixed_units) {
+        if (state.graph_help != nullptr) SetWindowTextW(state.graph_help, L"Choose up to four sensors that use the same unit.");
+        return;
+    }
     SendMessageW(state.graph_sources, LB_SETSEL, FALSE, caret);
+    if (state.graph_help != nullptr) SetWindowTextW(state.graph_help,
+        too_many ? L"The graph supports up to four lines." : L"Graph lines must use the same unit (for example, all °C or all %).");
     static_cast<void>(MessageBeep(MB_ICONINFORMATION));
 }
 
@@ -761,6 +839,7 @@ void BuildControls(DialogState& state) {
     state.import_settings = PushButton(state, L"Import settings", 234, 605, 162, 38, kSettingsImportCommand, 0);
 
     state.show_osd = Check(state, L"Show the on-screen display", state.draft.show_osd, 82, 1, 32, 270);
+    state.osd_hotkey = Check(state, L"Enable global Ctrl+Shift+O overlay shortcut", state.draft.osd_hotkey_enabled, 482, 1, 32, 270);
     Label(state, L"Telemetry corner", 122, 1, 32, 125);
     state.position = ComboAt(state, 155, 122, 140, 1, {{L"Top left", 0U}, {L"Top right", 1U}, {L"Bottom left", 2U}, {L"Bottom right", 3U}}, static_cast<std::uint32_t>(state.draft.osd_position));
     state.fps_separate_position = Check(state, L"Separate FPS position", state.draft.fps_separate_position, 162, 1, 32, 270);
@@ -785,17 +864,51 @@ void BuildControls(DialogState& state) {
     static_cast<void>(SetWindowSubclass(state.osd_order_list, &OsdOrderListWindowProcedure, 1U, reinterpret_cast<DWORD_PTR>(&state)));
     RebuildOsdOrderList(state);
 
-    state.fps_enabled = Check(state, L"Enable game FPS monitoring", state.draft.fps_enabled, 82, 2);
-    state.fps_game_only = Check(state, L"Show FPS only while a game is running", state.draft.fps_game_only, 114, 2);
-    state.fps_one_percent_low = Check(state, L"Show rolling 1% low FPS", state.draft.fps_one_percent_low_enabled, 146, 2);
-    Label(state, L"FPS refresh", 186, 2);
-    state.fps_refresh = Combo(state, 186, 2, {{L"50 ms", 50U}, {L"100 ms", 100U}, {L"200 ms", 200U}, {L"250 ms", 250U}, {L"500 ms", 500U}}, state.draft.fps_refresh_interval_ms);
-    Label(state, L"FPS smoothing", 226, 2);
-    state.fps_smoothing = Combo(state, 226, 2, {{L"250 ms", 250U}, {L"500 ms", 500U}, {L"750 ms", 750U}, {L"1 second", 1'000U}, {L"1.25 seconds", 1'250U}}, state.draft.fps_smoothing_interval_ms);
-    Label(state, L"FPS scale", 266, 2);
-    state.fps_scale = Combo(state, 266, 2, {{L"50%", 50U}, {L"75%", 75U}, {L"100%", 100U}, {L"125%", 125U}, {L"150%", 150U}, {L"200%", 200U}, {L"250%", 250U}, {L"300%", 300U}}, state.draft.fps_scale_percent);
-    Label(state, L"Sensors shown in the OSD", 318, 2, 42, 220);
-    state.sensor_list = AddControl(state, L"LISTBOX", L"", LBS_EXTENDEDSEL | LBS_NOINTEGRALHEIGHT | LBS_OWNERDRAWFIXED | LBS_HASSTRINGS | WS_BORDER | WS_VSCROLL | WS_TABSTOP, 270, 314, 350, 244, kSettingsSensorListControl, 2);
+    Label(state, L"GAME SETUP", 74, 2, 32, 120);
+    std::wstring game_summary = L"Selected: ";
+    game_summary += state.gaming.selected_game.empty() ? L"No game detected" : state.gaming.selected_game;
+    game_summary += state.gaming.preset_active ? L"  ·  Active preset: game override" : L"  ·  Active preset: global settings";
+    game_summary += L"  ·  Capture: " + state.gaming.capture_status;
+    Label(state, game_summary.c_str(), 102, 2, 32, 596);
+    Label(state, L"Editing global defaults. Preset actions explicitly copy to or remove the selected game's override.",
+        126, 2, 32, 596);
+    PushButton(state, state.gaming.recording ? L"Save & stop recording" : L"Save & start recording",
+        32, 154, 176, 34, kCommandToggleRecording, 2);
+    PushButton(state, L"Open recordings", 218, 154, 134, 34, kCommandOpenRecordings, 2);
+    if (!state.gaming.selected_game.empty()) {
+        PushButton(state, state.gaming.preset_active ? L"Replace preset" : L"Save preset",
+            362, 154, 126, 34, kCommandSaveGameProfile, 2);
+        if (state.gaming.preset_active) {
+            PushButton(state, L"Remove preset", 498, 154, 126, 34, kCommandRemoveGameProfile, 2);
+        }
+    }
+    state.fps_enabled = Check(state, L"Enable game FPS monitoring", state.draft.fps_enabled, 194, 2, 32, 270);
+    state.fps_game_only = Check(state, L"Show FPS only while a game is running", state.draft.fps_game_only, 226, 2, 32, 270);
+    state.fps_one_percent_low = Check(state, L"Show rolling 1% low FPS", state.draft.fps_one_percent_low_enabled, 258, 2, 32, 270);
+    state.frame_budget_guide = Check(state, L"Show target-FPS frame-budget guide on frametime graphs",
+        state.draft.frame_budget_guide_enabled, 290, 2, 32, 270);
+    state.record_frame_samples = Check(state,
+        L"Record per-frame hitch data",
+        state.draft.record_frame_samples, 322, 2, 32, 270);
+    Label(state, L"Target frame rate", 194, 2, 310, 130);
+    state.target_fps = ComboAt(state, 448, 194, 180, 2, {
+        {L"30 FPS — 33.33 ms", 30U}, {L"60 FPS — 16.67 ms", 60U},
+        {L"90 FPS — 11.11 ms", 90U}, {L"120 FPS — 8.33 ms", 120U},
+        {L"144 FPS — 6.94 ms", 144U}, {L"165 FPS — 6.06 ms", 165U},
+        {L"240 FPS — 4.17 ms", 240U}, {L"360 FPS — 2.78 ms", 360U}},
+        state.draft.target_frames_per_second);
+    Label(state, L"FPS refresh", 234, 2, 310, 130);
+    state.fps_refresh = ComboAt(state, 448, 234, 180, 2, {{L"50 ms", 50U}, {L"100 ms", 100U}, {L"200 ms", 200U}, {L"250 ms", 250U}, {L"500 ms", 500U}}, state.draft.fps_refresh_interval_ms);
+    Label(state, L"FPS smoothing", 274, 2, 310, 130);
+    state.fps_smoothing = ComboAt(state, 448, 274, 180, 2, {{L"250 ms", 250U}, {L"500 ms", 500U}, {L"750 ms", 750U}, {L"1 second", 1'000U}, {L"1.25 seconds", 1'250U}}, state.draft.fps_smoothing_interval_ms);
+    Label(state, L"FPS scale", 314, 2, 310, 130);
+    state.fps_scale = ComboAt(state, 448, 314, 180, 2, {{L"50%", 50U}, {L"75%", 75U}, {L"100%", 100U}, {L"125%", 125U}, {L"150%", 150U}, {L"200%", 200U}, {L"250%", 250U}, {L"300%", 300U}}, state.draft.fps_scale_percent);
+    std::wstring recording_summary = L"Recording: ";
+    recording_summary += state.gaming.recording ? L"active" : L"stopped";
+    recording_summary += L"  ·  " + state.gaming.recording_directory;
+    Label(state, recording_summary.c_str(), 366, 2, 32, 596);
+    Label(state, L"Sensors shown in the OSD", 402, 2, 32, 220);
+    state.sensor_list = AddControl(state, L"LISTBOX", L"", LBS_EXTENDEDSEL | LBS_NOINTEGRALHEIGHT | LBS_OWNERDRAWFIXED | LBS_HASSTRINGS | WS_BORDER | WS_VSCROLL | WS_TABSTOP, 270, 398, 358, 174, kSettingsSensorListControl, 2);
     SendMessageW(state.sensor_list, LB_SETITEMHEIGHT, 0U, Scale(state, 28));
     for (std::uint32_t index = 0U; state.snapshot != nullptr && index < state.snapshot->count; ++index) {
         const auto& sensor = state.snapshot->sensors[index];
@@ -811,7 +924,7 @@ void BuildControls(DialogState& state) {
     state.graph_enabled = Check(state, L"Show graph in the OSD", state.draft.osd_graph_enabled, 76, 3, 42, 260);
     state.floating_graph = Check(state, L"Open a floating graph window", state.draft.floating_graph_enabled, 108, 3, 42, 280);
     state.floating_graph_topmost = Check(state, L"Keep floating graph on top", state.draft.floating_graph_topmost, 108, 3, 340, 280);
-    Label(state, L"Graph sensors — select up to four sensors of the same unit", 146, 3, 42, 578);
+    state.graph_help = Label(state, L"Choose up to four sensors that use the same unit.", 146, 3, 42, 578);
     state.graph_sources = GraphSourceList(state, 176, 3);
 
     Label(state, L"Scale mode", 360, 3, 42, 112);
@@ -891,6 +1004,7 @@ void ReadControls(DialogState& state) noexcept {
     state.draft.reset_min_max_interval_minutes = ComboValue(state.reset_interval, state.draft.reset_min_max_interval_minutes);
     state.draft.automatic_updates = Checked(state.updates);
     state.draft.show_osd = Checked(state.show_osd);
+    state.draft.osd_hotkey_enabled = Checked(state.osd_hotkey);
     state.draft.osd_position = static_cast<OsdPosition>(ComboValue(state.position, 0U));
     state.draft.osd_layout = static_cast<OsdLayout>(ComboValue(state.layout, 0U));
     state.draft.osd_opacity_percent = ComboValue(state.opacity, state.draft.osd_opacity_percent);
@@ -909,6 +1023,9 @@ void ReadControls(DialogState& state) noexcept {
     state.draft.fps_color_rgb = ComboValue(state.fps_color, state.draft.fps_color_rgb);
     state.draft.fps_scale_percent = ComboValue(state.fps_scale, state.draft.fps_scale_percent);
     state.draft.fps_one_percent_low_enabled = Checked(state.fps_one_percent_low);
+    state.draft.frame_budget_guide_enabled = Checked(state.frame_budget_guide);
+    state.draft.target_frames_per_second = ComboValue(state.target_fps, state.draft.target_frames_per_second);
+    state.draft.record_frame_samples = Checked(state.record_frame_samples);
     state.draft.osd_graph_enabled = Checked(state.graph_enabled);
     state.draft.floating_graph_enabled = Checked(state.floating_graph);
     state.draft.floating_graph_topmost = Checked(state.floating_graph_topmost);
@@ -920,7 +1037,10 @@ void ReadControls(DialogState& state) noexcept {
         if (SendMessageW(state.graph_sources, LB_GETSEL, item, 0) <= 0) continue;
         const auto id = static_cast<std::uint64_t>(SendMessageW(state.graph_sources, LB_GETITEMDATA, item, 0));
         const auto* sensor = SnapshotSensor(state, id);
-        if (sensor == nullptr) continue;
+        if (sensor == nullptr) {
+            graph_ids[graph_count++] = id;
+            continue;
+        }
         if (!graph_unit) graph_unit = sensor->unit;
         if (sensor->unit != *graph_unit) continue;
         graph_ids[graph_count++] = id;
@@ -978,6 +1098,7 @@ void ApplyDraftToControls(DialogState& state) noexcept {
     SelectComboValue(state.reset_interval, state.draft.reset_min_max_interval_minutes);
     SendMessageW(state.updates, BM_SETCHECK, state.draft.automatic_updates ? BST_CHECKED : BST_UNCHECKED, 0);
     SendMessageW(state.show_osd, BM_SETCHECK, state.draft.show_osd ? BST_CHECKED : BST_UNCHECKED, 0);
+    SendMessageW(state.osd_hotkey, BM_SETCHECK, state.draft.osd_hotkey_enabled ? BST_CHECKED : BST_UNCHECKED, 0);
     SelectComboValue(state.position, static_cast<std::uint32_t>(state.draft.osd_position));
     SelectComboValue(state.layout, static_cast<std::uint32_t>(state.draft.osd_layout));
     SelectComboValue(state.opacity, state.draft.osd_opacity_percent);
@@ -994,6 +1115,9 @@ void ApplyDraftToControls(DialogState& state) noexcept {
     SelectComboValue(state.fps_color, state.draft.fps_color_rgb);
     SelectComboValue(state.fps_scale, state.draft.fps_scale_percent);
     SendMessageW(state.fps_one_percent_low, BM_SETCHECK, state.draft.fps_one_percent_low_enabled ? BST_CHECKED : BST_UNCHECKED, 0);
+    SendMessageW(state.frame_budget_guide, BM_SETCHECK, state.draft.frame_budget_guide_enabled ? BST_CHECKED : BST_UNCHECKED, 0);
+    SelectComboValue(state.target_fps, state.draft.target_frames_per_second);
+    SendMessageW(state.record_frame_samples, BM_SETCHECK, state.draft.record_frame_samples ? BST_CHECKED : BST_UNCHECKED, 0);
     SendMessageW(state.graph_enabled, BM_SETCHECK, state.draft.osd_graph_enabled ? BST_CHECKED : BST_UNCHECKED, 0);
     SendMessageW(state.floating_graph, BM_SETCHECK, state.draft.floating_graph_enabled ? BST_CHECKED : BST_UNCHECKED, 0);
     SendMessageW(state.floating_graph_topmost, BM_SETCHECK, state.draft.floating_graph_topmost ? BST_CHECKED : BST_UNCHECKED, 0);
@@ -1313,7 +1437,7 @@ void PreviewPalette(DialogState& state) noexcept {
     state.draft.text_color_rgb = ComboValue(state.color, state.draft.text_color_rgb);
     state.draft.interface_text_scale_percent = ComboValue(state.text_scale, state.draft.interface_text_scale_percent);
     state.draft.high_contrast = Checked(state.high_contrast);
-    state.palette = PaletteFor(state.draft.theme, state.draft.text_color_rgb, state.draft.high_contrast);
+    state.palette = PaletteFor(state.draft.theme, state.draft.text_color_rgb, state.draft.high_contrast || SystemHighContrastEnabled());
     RecreateFont(state);
     UpdateOwnerDrawMetrics(state);
     RecreateBrushes(state);
@@ -1447,6 +1571,20 @@ LRESULT CALLBACK WindowProcedure(const HWND window, const UINT message, const WP
         }
         return 0;
     case WM_COMMAND:
+        if (LOWORD(wparam) == kCommandOpenRecordings) {
+            static_cast<void>(SendMessageW(state->owner, WM_COMMAND, kCommandOpenRecordings, 0));
+            return 0;
+        }
+        if (LOWORD(wparam) == kCommandToggleRecording
+            || LOWORD(wparam) == kCommandSaveGameProfile || LOWORD(wparam) == kCommandRemoveGameProfile) {
+            ReadControls(*state);
+            state->saved = true;
+            state->done = true;
+            const auto command = LOWORD(wparam);
+            DestroyWindow(window);
+            static_cast<void>(PostMessageW(state->owner, WM_COMMAND, command, 1));
+            return 0;
+        }
         if (LOWORD(wparam) == kSettingsResetMinMaxCommand) {
             static_cast<void>(SendMessageW(state->owner, WM_COMMAND, kCommandResetMinMax, 0));
             MessageBoxW(window, L"Minimum and maximum values will restart with the next sensor update.", L"Reset Min/Max", MB_OK | MB_ICONINFORMATION);
@@ -1572,7 +1710,8 @@ LRESULT CALLBACK WindowProcedure(const HWND window, const UINT message, const WP
 
 } // namespace
 
-bool ShowSettingsWindow(const HWND owner, AppSettings& settings, const SensorSnapshot& snapshot) noexcept {
+bool ShowSettingsWindow(const HWND owner, AppSettings& settings, const SensorSnapshot& snapshot,
+    const GamingSettingsContext& gaming) noexcept {
     INITCOMMONCONTROLSEX common_controls{};
     common_controls.dwSize = sizeof(common_controls);
     common_controls.dwICC = ICC_STANDARD_CLASSES | ICC_TAB_CLASSES;
@@ -1607,8 +1746,9 @@ bool ShowSettingsWindow(const HWND owner, AppSettings& settings, const SensorSna
     state.owner = owner;
     state.draft = settings;
     state.snapshot = &snapshot;
+    state.gaming = gaming;
     state.dpi = owner_dpi;
-    state.palette = PaletteFor(state.draft.theme, state.draft.text_color_rgb, state.draft.high_contrast);
+    state.palette = PaletteFor(state.draft.theme, state.draft.text_color_rgb, state.draft.high_contrast || SystemHighContrastEnabled());
     RecreateFont(state);
     RecreateBrushes(state);
     MONITORINFO monitor_information{};

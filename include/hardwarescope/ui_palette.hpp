@@ -22,5 +22,10 @@ struct UiPalette final {
 };
 
 [[nodiscard]] UiPalette PaletteFor(Theme theme, std::uint32_t accent_rgb, bool high_contrast = false) noexcept;
+[[nodiscard]] bool SystemHighContrastEnabled() noexcept;
+[[nodiscard]] std::uint32_t ReadableTextColor(
+    std::uint32_t requested_rgb,
+    std::uint32_t background_rgb,
+    std::uint32_t fallback_rgb) noexcept;
 
 } // namespace hardwarescope

@@ -27,7 +27,11 @@ Native providers -> polling coordinator -> local SensorSnapshot
                                              |
                          WM_APP_SNAPSHOT -> Direct2D renderer
 
-Game detector -> control pipe -> service/PresentMon -> shared snapshot -> UI worker
+Game detector -> control pipe -> service/PresentMon control thread -> shared snapshot -> UI worker
+                                                       |
+                                  FrameSamples.v2 bounded ring -> frame history -> OSD envelope
+
+UI snapshot + drained frames -> bounded 8-batch queue -> optional CSV recorder thread
 ```
 
 The worker builds a complete snapshot locally and publishes it in one operation. A
@@ -35,6 +39,36 @@ short mutex protects only the bounded snapshot memory copy; it never encloses
 hardware collection or I/O. The renderer copies the most recent snapshot and never
 walks provider objects. This deliberately favors a small, provably coherent critical
 section over a complex lock-free protocol.
+
+Session recording is explicitly user-started, stops after 15 minutes or an
+aggregate 64 MB, and uses a bounded eight-batch queue. Sensor CSV remains the
+compatible base format. The optional frame CSV and metadata sidecars define the
+QPC timebase, producer/game identity, metric evaluation endpoints, capture
+availability, loss, and whether the recorded suffix contains enough consecutive
+frames to replay the displayed 1% low. Pre-recording frames are explicitly not
+claimed. Slow storage can drop recording batches, but cannot block sensor
+collection or rendering. Per-game overlay
+profiles are small local configuration records; applying one changes only the
+desktop presentation settings and does not alter collection or hardware state.
+
+PresentMon process lifecycle and synchronous ETW control calls run on a dedicated
+service control thread. A slow start, flush, or stop therefore cannot delay the
+hardware collection loop's shared-snapshot publication cadence.
+
+The aggregate `Global\\HardwareScope.SensorBridge.v4` mapping remains unchanged.
+Per-present intervals use the separate, versioned
+`Global\\HardwareScope.FrameSamples.v2` mapping: a 4,096-record single-producer
+ring with a producer instance/heartbeat, 64-bit QPC timestamps, nanosecond
+durations, per-record process identity, segment generations, seqlock publication
+stamps, exact statistic-evaluation watermarks, and explicit overwrite counts.
+The desktop reconnects a stale retained mapping and keeps a separate bounded
+131,072-point history (enough for five minutes at 400+ FPS). For a frametime graph it
+reduces all visible intervals into per-pixel minimum/maximum buckets, so a
+single hitch remains visible even when many frames occupy one horizontal pixel.
+Requested and retained coverage are reported separately. No sample is fabricated
+during a capture gap or while a game stops presenting. A same-game service
+restart breaks the line without discarding valid history; a confirmed game
+identity change clears it.
 
 ## Provider boundaries
 

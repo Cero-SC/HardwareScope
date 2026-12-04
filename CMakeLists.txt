@@ -1,6 +1,11 @@
 cmake_minimum_required(VERSION 3.28)
 
-project(HardwareScopeNative VERSION 2.0.15 LANGUAGES CXX RC)
+project(HardwareScopeNative VERSION 2.0.16 LANGUAGES CXX RC)
+
+file(SHA256 "${CMAKE_CURRENT_SOURCE_DIR}/resources/Nvidia.bin" NVIDIA_MODULE_SHA256)
+if(NOT NVIDIA_MODULE_SHA256 STREQUAL "2a51262b7215bf3ea82c0f507bc4af50243141f82542dfe611a885c71ce2629a")
+    message(FATAL_ERROR "Bundled NVIDIA PawnIO module checksum mismatch")
+endif()
 
 # Refuse to package an unexpected prerequisite, even in offline/local builds.
 file(SHA256 "${CMAKE_CURRENT_SOURCE_DIR}/third_party/pawnio/PawnIO_setup.exe" PAWNIO_SHA256)
@@ -27,7 +32,10 @@ add_library(hardwarescope_core STATIC
     src/ddr5_temperature_provider.cpp
     src/file_verification.cpp
     src/frame_rate_tracker.cpp
+    src/frame_sample_bridge.cpp
+    src/frame_telemetry.cpp
     src/game_detector.cpp
+    src/game_profiles.cpp
     src/graph_model.cpp
     src/legacy_settings_migration.cpp
     src/monitoring_control.cpp
@@ -39,6 +47,7 @@ add_library(hardwarescope_core STATIC
     src/privileged_sensor_collector.cpp
     src/sensor_bridge.cpp
     src/sensor_explanations.cpp
+    src/session_recorder.cpp
     src/sensor_worker.cpp
     src/sensor_view_model.cpp
     src/storage_temperature_provider.cpp
@@ -155,6 +164,11 @@ add_executable(HardwareScopeNativeGpuProbe
 )
 target_link_libraries(HardwareScopeNativeGpuProbe PRIVATE hardwarescope_core)
 
+# Explicitly invoked hardware qualification; never shipped or run in CTest.
+add_executable(HardwareScopeNvidiaHotspotProbe tests/nvidia_hotspot_probe.cpp resources/HardwareProbe.rc)
+target_link_libraries(HardwareScopeNvidiaHotspotProbe PRIVATE hardwarescope_core)
+target_compile_options(HardwareScopeNvidiaHotspotProbe PRIVATE /W4 /WX /permissive- /utf-8 /EHsc)
+
 add_executable(HardwareScopeNativeSensorService
     src/sensor_service_main.cpp
     resources/SensorService.rc
@@ -202,9 +216,13 @@ add_executable(HardwareScopeNativeFpsProbe
 )
 target_link_libraries(HardwareScopeNativeFpsProbe PRIVATE hardwarescope_core)
 
+# Manual runner probe only. Compile its runner with the isolated session name;
+# a definition on the executable alone would not change the core library copy.
 add_executable(HardwareScopeNativePresentMonRunnerProbe
     tests/presentmon_runner_probe.cpp
+    src/presentmon_fps_runner.cpp
 )
+target_compile_definitions(HardwareScopeNativePresentMonRunnerProbe PRIVATE HARDWARESCOPE_ISOLATED_FPS_PROBE=1)
 target_link_libraries(HardwareScopeNativePresentMonRunnerProbe PRIVATE hardwarescope_core)
 add_custom_command(TARGET HardwareScopeNativePresentMonRunnerProbe POST_BUILD
     COMMAND ${CMAKE_COMMAND} -E copy_if_different

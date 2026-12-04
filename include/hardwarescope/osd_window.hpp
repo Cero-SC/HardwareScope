@@ -1,10 +1,12 @@
 #pragma once
 
 #include "hardwarescope/app_settings.hpp"
+#include "hardwarescope/frame_telemetry.hpp"
 #include "hardwarescope/graph_model.hpp"
 #include "hardwarescope/sensor_snapshot.hpp"
 
 #include <windows.h>
+#include <vector>
 
 namespace hardwarescope {
 
@@ -15,7 +17,8 @@ enum class OsdWindowRole : std::uint8_t {
 
 class OsdWindow final {
 public:
-    explicit OsdWindow(HINSTANCE instance, OsdWindowRole role = OsdWindowRole::primary) noexcept;
+    explicit OsdWindow(HINSTANCE instance, OsdWindowRole role = OsdWindowRole::primary,
+        const FrameGraphHistory* frame_history = nullptr) noexcept;
     ~OsdWindow();
 
     OsdWindow(const OsdWindow&) = delete;
@@ -44,6 +47,7 @@ private:
     void Render() noexcept;
     void Position(int width, int height) noexcept;
     [[nodiscard]] bool GraphBelongsOnThisSurface() const noexcept;
+    [[nodiscard]] bool UsesFrameTelemetry() const noexcept;
     void ConfigureGraphTimer() noexcept;
 
     HINSTANCE instance_{};
@@ -62,6 +66,8 @@ private:
     AppSettings settings_{};
     SensorSnapshot snapshot_{};
     GraphHistory graph_history_{};
+    const FrameGraphHistory* frame_history_{};
+    std::vector<FrameEnvelopeBucket> frame_envelope_{};
     bool visible_{};
 };
 

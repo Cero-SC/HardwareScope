@@ -16,6 +16,7 @@ constexpr std::uint32_t kNvUnloadId = 0xD22BDD7EU;
 constexpr std::uint32_t kNvEnumPhysicalGpusId = 0xE5AC921FU;
 constexpr std::uint32_t kNvGpuGetFullNameId = 0xCEEE8E9FU;
 constexpr std::uint32_t kNvGpuGetBusIdId = 0x1BE0B8E5U;
+constexpr std::uint32_t kNvGpuGetBusSlotIdId = 0x2A0A350FU;
 constexpr std::uint32_t kNvGpuGetThermalSettingsId = 0xE3640A56U;
 constexpr std::uint32_t kNvGpuGetThermalSensorsId = 0x65FE3AADU;
 constexpr std::uint32_t kNvGpuGetDynamicPstatesInfoExId = 0x60DED2EDU;
@@ -162,6 +163,54 @@ bool IsPlausibleGpuTemperature(const double celsius) noexcept {
     return std::isfinite(celsius) && celsius >= -20.0 && celsius <= 125.0;
 }
 
+std::optional<double> DecodeNvidiaHotspot(const std::span<const std::uint64_t> channels) noexcept {
+    if (channels.size() != 6U) return std::nullopt;
+    std::optional<double> hottest;
+    for (const auto raw : channels) {
+        if (raw > 0xFFFF'FFFFULL || (raw & (1ULL << 30U)) == 0U) continue;
+        const auto temperature = static_cast<double>(raw & 0xFFFFU) / 256.0;
+        if (!IsPlausibleGpuTemperature(temperature)) continue;
+        if (!hottest || temperature > *hottest) hottest = temperature;
+    }
+    return hottest;
+}
+
+bool NvidiaGpuProvider::InitializeHotspots(const HINSTANCE resources) noexcept {
+    if (!Initialize()) return false;
+    const auto eligible = std::any_of(gpus_.begin(), gpus_.begin() + gpu_count_, [](const GpuRecord& gpu) {
+        return gpu.rtx_50_series && gpu.has_pci_bus_id && gpu.has_pci_slot_id;
+    });
+    hotspots_ready_ = eligible && hotspot_executor_.LoadModuleFromResource(resources, 204);
+    return hotspots_ready_;
+}
+
+void NvidiaGpuProvider::CollectHotspots(SensorSnapshot& snapshot) noexcept {
+    if (!hotspots_ready_) return;
+    const auto now = GetTickCount64();
+    for (std::size_t index = 0U; index < gpu_count_; ++index) {
+        auto& gpu = gpus_[index];
+        if (!gpu.rtx_50_series || !gpu.has_pci_bus_id || !gpu.has_pci_slot_id || now < gpu.hotspot_retry_tick) continue;
+        const std::array<std::uint64_t, 3U> address{gpu.pci_bus_id, gpu.pci_slot_id, 0U};
+        std::array<std::uint64_t, 6U> channels{};
+        std::size_t returned{};
+        if (!hotspot_executor_.Execute("ioctl_read_thermal_registers", address, channels, returned)
+            || returned != channels.size()) {
+            gpu.hotspot_retry_tick = now + 5'000U;
+            continue;
+        }
+        const auto temperature = DecodeNvidiaHotspot(channels);
+        if (!temperature) {
+            gpu.hotspot_retry_tick = now + 5'000U;
+            continue;
+        }
+        // Stable across independent NVAPI enumeration orders in the UI/service.
+        const auto id = 0x0201'0000'0000'0003ULL | (static_cast<std::uint64_t>(gpu.pci_bus_id) << 24U)
+            | (static_cast<std::uint64_t>(gpu.pci_slot_id) << 16U);
+        AppendSensor(snapshot, id, SensorKind::temperature, SensorUnit::celsius,
+            L"GPU Hot Spot temperature", gpu.name.c_str(), *temperature);
+    }
+}
+
 std::array<char, 16U> FormatNvmlPciBusId(const std::uint32_t bus_id) noexcept {
     std::array<char, 16U> result{};
     if (bus_id > 0xFFU) return result;
@@ -193,6 +242,7 @@ bool NvidiaGpuProvider::Initialize() noexcept {
     const auto enumerate = reinterpret_cast<NvEnumPhysicalGpusFunction>(Interface(kNvEnumPhysicalGpusId));
     const auto get_name = reinterpret_cast<NvGpuGetFullNameFunction>(Interface(kNvGpuGetFullNameId));
     const auto get_bus_id = reinterpret_cast<NvGpuGetBusIdFunction>(Interface(kNvGpuGetBusIdId));
+    const auto get_slot_id = reinterpret_cast<NvGpuGetBusIdFunction>(Interface(kNvGpuGetBusSlotIdId));
     if (initialize == nullptr || enumerate == nullptr || get_name == nullptr || initialize() != kNvOk) {
         Close();
         initialized_ = true;
@@ -218,6 +268,8 @@ bool NvidiaGpuProvider::Initialize() noexcept {
         gpu.has_pci_bus_id = get_bus_id != nullptr && get_bus_id(gpu.handle, &gpu.pci_bus_id) == kNvOk
             && gpu.pci_bus_id <= 0xFFU;
         gpu.rtx_50_series = ContainsInsensitive(gpu.name, L"RTX 50");
+        gpu.has_pci_slot_id = get_slot_id != nullptr && get_slot_id(gpu.handle, &gpu.pci_slot_id) == kNvOk
+            && gpu.pci_slot_id <= 0x1FU;
 
         if (get_thermal_sensors_ != nullptr) {
             const auto get_sensors = reinterpret_cast<NvGpuGetThermalSensorsFunction>(get_thermal_sensors_);
@@ -282,6 +334,8 @@ bool NvidiaGpuProvider::Initialize() noexcept {
 }
 
 void NvidiaGpuProvider::Close() noexcept {
+    hotspots_ready_ = false;
+    hotspot_executor_.Close();
     if (nvml_module_ != nullptr) {
         if (nvml_shutdown_ != nullptr) static_cast<void>(reinterpret_cast<NvmlShutdownFunction>(nvml_shutdown_)());
         FreeLibrary(nvml_module_);

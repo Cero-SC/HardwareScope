@@ -14,6 +14,28 @@
 namespace hardwarescope {
 namespace {
 
+void AppendUnavailableFrameReadings(SensorSnapshot& snapshot, const wchar_t* const application) noexcept {
+    const auto append = [&](const std::uint64_t id, const SensorUnit unit, const wchar_t* const name,
+                            const double state_marker) noexcept {
+        const auto end = snapshot.sensors.begin() + snapshot.count;
+        if (std::find_if(snapshot.sensors.begin(), end, [id](const SensorValue& sensor) {
+                return sensor.id == id;
+            }) != end || snapshot.count >= snapshot.sensors.size()) return;
+        auto& sensor = snapshot.sensors[snapshot.count++];
+        sensor.id = id;
+        sensor.kind = SensorKind::frame_rate;
+        sensor.unit = unit;
+        sensor.available = false;
+        sensor.current = state_marker;
+        static_cast<void>(wcsncpy_s(sensor.name.data(), sensor.name.size(), name, _TRUNCATE));
+        static_cast<void>(wcsncpy_s(sensor.hardware.data(), sensor.hardware.size(),
+            application != nullptr && *application != L'\0' ? application : L"No game detected", _TRUNCATE));
+    };
+    append(kFpsSensorId, SensorUnit::frames_per_second, L"Frame rate", -2.0);
+    append(kFpsOnePercentLowSensorId, SensorUnit::frames_per_second, L"1% low frame rate", -2.0);
+    append(kFpsFrameTimeSensorId, SensorUnit::milliseconds, L"Frame time", -2.0);
+}
+
 void CopyText(auto& destination, const wchar_t* source) noexcept {
     static_cast<void>(wcsncpy_s(destination.data(), destination.size(), source, _TRUNCATE));
 }
@@ -56,6 +78,7 @@ struct SensorWorker::Workspace final {
     SensorSnapshot bridge_probe{};
     SensorSnapshot last_hardware_snapshot{};
     SensorSnapshot publish_snapshot{};
+    FrameSampleBatch frame_samples{};
 };
 
 std::chrono::milliseconds SelectSensorPublishInterval(
@@ -76,12 +99,14 @@ SensorWorker::SensorWorker(
     const SnapshotPublishedCallback callback,
     void* const context,
     const SensorWorkerMode mode,
-    const HINSTANCE resources) noexcept
+    const HINSTANCE resources,
+    FrameSampleStore* const frame_sample_store) noexcept
     : store_(store),
       callback_(callback),
       callback_context_(context),
       mode_(mode),
       resources_(resources),
+      frame_sample_store_(frame_sample_store),
       workspace_(new (std::nothrow) Workspace{}) {}
 
 SensorWorker::~SensorWorker() {
@@ -129,6 +154,11 @@ bool SensorWorker::Running() const noexcept {
 
 PrivilegedSensorStatus SensorWorker::PrivilegedStatus() const noexcept {
     return privileged_status_.load(std::memory_order_acquire);
+}
+
+MonitoringStatus SensorWorker::Status() const noexcept {
+    const std::scoped_lock lock(status_mutex_);
+    return status_;
 }
 
 void SensorWorker::ConfigureFps(
@@ -197,6 +227,8 @@ void SensorWorker::Run(const std::stop_token stop_token, std::chrono::millisecon
             if (mode_ == SensorWorkerMode::native) {
                 static_cast<void>(privileged_bridge_.SetFpsTarget(0U, configuration.fps_smoothing_interval_ms, static_cast<std::uint32_t>(interval.count())));
             }
+            frame_bridge_.Close();
+            if (frame_sample_store_ != nullptr) frame_sample_store_->MarkUnavailable();
             std::unique_lock lock(configuration_mutex_);
             configuration_wake_.wait(lock, stop_token, [this] { return !configuration_.suspended; });
             continue;
@@ -206,10 +238,10 @@ void SensorWorker::Run(const std::stop_token stop_token, std::chrono::millisecon
         bool frame_rate_available{};
         bool game_target_active{};
         if (mode_ == SensorWorkerMode::native) {
-            const auto game = configuration.fps_enabled ? FindGameProcess(GetCurrentProcessId(), 0U, !configuration.fps_game_only) : GameProcess{};
+            const auto game = FindGameProcess(GetCurrentProcessId(), 0U, !configuration.fps_game_only);
             game_target_active = game.process_id != 0U;
             static_cast<void>(privileged_bridge_.SetFpsTarget(
-                game.process_id,
+                configuration.fps_enabled ? game.process_id : 0U,
                 configuration.fps_smoothing_interval_ms,
                 static_cast<std::uint32_t>(interval.count())));
             const auto now = std::chrono::steady_clock::now();
@@ -228,6 +260,27 @@ void SensorWorker::Run(const std::stop_token stop_token, std::chrono::millisecon
                 });
                 snapshot.count = static_cast<std::uint32_t>(new_end - snapshot.sensors.begin());
                 frame_rate_available = privileged_bridge_.CollectFrameRates(snapshot);
+                if (!frame_rate_available) {
+                    AppendUnavailableFrameReadings(snapshot, game.application.data());
+                }
+                if (frame_sample_store_ != nullptr) {
+                    workspace_->frame_samples.Reset();
+                    if (frame_bridge_.Collect(workspace_->frame_samples)) {
+                        frame_sample_store_->Publish(workspace_->frame_samples);
+                    } else {
+                        frame_sample_store_->MarkUnavailable();
+                    }
+                }
+            } else {
+                frame_bridge_.Close();
+                if (frame_sample_store_ != nullptr) frame_sample_store_->MarkUnavailable();
+            }
+            {
+                const std::scoped_lock status_lock(status_mutex_);
+                status_.game_process_id = game.process_id;
+                status_.game_application = game.application;
+                status_.fps = DeriveFpsCaptureState(
+                    configuration.fps_enabled, game.process_id, frame_rate_available);
             }
         } else {
             CollectSynthetic(++sequence, snapshot);
@@ -263,11 +316,17 @@ void SensorWorker::Run(const std::stop_token stop_token, std::chrono::millisecon
             configuration.fps_smoothing_interval_ms,
             static_cast<std::uint32_t>(interval.count())));
     }
+    {
+        const std::scoped_lock status_lock(status_mutex_);
+        status_ = {};
+    }
     storage_provider_.Reset();
     nvidia_provider_.Close();
     amd_gpu_provider_.Close();
     privileged_collector_.Close();
     privileged_bridge_.Close();
+    frame_bridge_.Close();
+    if (frame_sample_store_ != nullptr) frame_sample_store_->MarkUnavailable();
     running_.store(false, std::memory_order_release);
 }
 
@@ -304,6 +363,10 @@ void SensorWorker::CollectNative(const std::uint64_t sequence, SensorSnapshot& s
 void SensorWorker::ApplyHistory(SensorSnapshot& snapshot) noexcept {
     for (std::uint32_t sensor_index = 0; sensor_index < snapshot.count; ++sensor_index) {
         auto& sensor = snapshot.sensors[sensor_index];
+        // Unavailable FPS placeholders exist to keep selected UI rows stable;
+        // their negative state markers are not measurements and must never
+        // contaminate the next live min/max history.
+        if (!sensor.available) continue;
         auto existing = std::find_if(history_.begin(), history_.begin() + history_count_, [&](const HistoryEntry& history) { return history.id == sensor.id; });
         if (existing == history_.begin() + history_count_) {
             if (history_count_ >= history_.size()) continue;

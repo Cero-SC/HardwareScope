@@ -329,7 +329,7 @@ bool RegisterPromptClass(const HINSTANCE instance) noexcept {
 
 bool CreateAndRun(PromptState& state) noexcept {
     if (!RegisterPromptClass(state.instance)) return false;
-    state.palette = PaletteFor(state.settings.theme, state.settings.text_color_rgb, state.settings.high_contrast);
+    state.palette = PaletteFor(state.settings.theme, state.settings.text_color_rgb, state.settings.high_contrast || SystemHighContrastEnabled());
     const auto owner_dpi = state.owner == nullptr ? GetDpiForSystem() : GetDpiForWindow(state.owner);
     state.dpi = owner_dpi == 0U ? 96U : owner_dpi;
     const auto logical_height = state.mode == PromptMode::update ? 356 : 288;
