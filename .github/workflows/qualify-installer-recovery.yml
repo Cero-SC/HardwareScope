@@ -1,0 +1,67 @@
+name: Qualify candidate installer failure recovery
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+  actions: read
+jobs:
+  failure-after-replacement:
+    runs-on: windows-latest
+    timeout-minutes: 15
+    steps:
+      - name: Test exact candidate with unavailable driver
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          if ($env:GITHUB_ACTIONS -ne 'true' -or $env:RUNNER_OS -ne 'Windows' -or $env:RUNNER_ENVIRONMENT -ne 'github-hosted') { throw 'Disposable hosted Windows only.' }
+          $root = Join-Path $env:RUNNER_TEMP 'recovery-check'
+          New-Item -ItemType Directory $root | Out-Null
+          gh release download v2.0.12 --repo $env:GITHUB_REPOSITORY --pattern 'HardwareScope-Setup-2.0.12-x64.exe' --dir $root
+          if ($LASTEXITCODE -ne 0) { throw 'Baseline download failed' }
+          gh run download 47250015896 --repo $env:GITHUB_REPOSITORY --name HardwareScope-2.0.16-x64 --dir $root
+          if ($LASTEXITCODE -ne 0) { throw 'Candidate download failed' }
+          $baseline = Join-Path $root 'HardwareScope-Setup-2.0.12-x64.exe'
+          $candidate = Join-Path $root 'HardwareScope-Setup-2.0.16-x64.exe'
+          if ((Get-FileHash $baseline).Hash -ne 'A3B3C0E13C84C35590C69C9416E5D7A3171AA5BE07A4E7C8F235A3FEF0FDD5C9') { throw 'Baseline hash mismatch' }
+          if ((Get-FileHash $candidate).Hash -ne '88FDE2E49ADCCBD3C8FA3E99F2CD8A2A709431E4DAFFD00A6EC6AE1E1982C7E4') { throw 'Candidate hash mismatch' }
+          $setup = Start-Process $baseline -ArgumentList '/VERYSILENT /SUPPRESSMSGBOXES /NORESTART' -WindowStyle Hidden -Wait -PassThru
+          if ($setup.ExitCode -ne 0) { throw 'Baseline install failed' }
+          $install = Join-Path $env:ProgramFiles 'HardwareScope'
+          $oldHashes = @{}
+          foreach ($name in @('HardwareScope.exe','HardwareScopeUpdater.exe','HardwareScopeSensorService.exe')) { $oldHashes[$name] = (Get-FileHash (Join-Path $install $name)).Hash }
+          Stop-Service HardwareScopeSensorService -ErrorAction Stop
+          try {
+            # Deliberately make hardware access fail at the post-replacement
+            # runtime check. Only this disposable runner's test driver is affected.
+            sc.exe stop PawnIO
+            sc.exe config PawnIO start= disabled
+            if ($LASTEXITCODE -ne 0) { throw 'Could not inject driver-start failure' }
+            $log = Join-Path $root 'candidate-install.log'
+            $setup = Start-Process $candidate -ArgumentList "/VERYSILENT /SUPPRESSMSGBOXES /NORESTART /LOG=`"$log`"" -WindowStyle Hidden -Wait -PassThru
+            "Candidate exit: $($setup.ExitCode)" | Tee-Object (Join-Path $root 'result.txt')
+            if ($setup.ExitCode -eq 0) { throw 'Failure injection did not trigger; not a recovery pass' }
+            $preserved = $true
+            foreach ($name in $oldHashes.Keys) {
+              $path = Join-Path $install $name
+              $same = (Test-Path $path) -and ((Get-FileHash $path).Hash -eq $oldHashes[$name])
+              "$name restored: $same" | Tee-Object (Join-Path $root 'result.txt') -Append
+              if (-not $same) { $preserved = $false }
+            }
+            $service = Get-Service HardwareScopeSensorService -ErrorAction SilentlyContinue
+            "Service registration retained: $($null -ne $service)" | Tee-Object (Join-Path $root 'result.txt') -Append
+            if (-not $preserved -or $null -eq $service) { throw 'FAIL: interrupted upgrade did not restore previous binaries and service registration' }
+          } finally {
+            sc.exe config PawnIO start= demand
+          }
+          Start-Service HardwareScopeSensorService
+          'PASS: previous install restored and service restarts' | Tee-Object (Join-Path $root 'result.txt') -Append
+      - name: Preserve recovery evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: installer-failure-evidence
+          path: |
+            ${{ runner.temp }}/recovery-check/*.log
+            ${{ runner.temp }}/recovery-check/result.txt
