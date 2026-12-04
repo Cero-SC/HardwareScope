@@ -295,7 +295,31 @@ int UninstallService() noexcept {
 } // namespace
 
 int wmain(const int argument_count, wchar_t** arguments) {
+    // Installer probes must return errors rather than wait for invisible loader dialogs.
+    SetErrorMode(GetErrorMode() | SEM_FAILCRITICALERRORS | SEM_NOGPFAULTERRORBOX | SEM_NOOPENFILEERRORBOX);
     if (argument_count == 2 && std::wstring_view{arguments[1]} == L"--check-runtime") {
+        std::array<wchar_t, 32'768> path{};
+        const auto length = GetModuleFileNameW(nullptr, path.data(), static_cast<DWORD>(path.size()));
+        if (length == 0U || length >= path.size()) return 1;
+        std::wstring command = L"\"" + std::wstring{path.data(), length} + L"\" --check-runtime-worker";
+        STARTUPINFOW startup{};
+        startup.cb = sizeof(startup);
+        PROCESS_INFORMATION child{};
+        if (!CreateProcessW(path.data(), command.data(), nullptr, nullptr, FALSE, CREATE_NO_WINDOW,
+                nullptr, nullptr, &startup, &child)) return 1;
+        CloseHandle(child.hThread);
+        const auto wait = WaitForSingleObject(child.hProcess, 20'000U);
+        DWORD result{ERROR_TIMEOUT};
+        if (wait == WAIT_OBJECT_0) {
+            if (!GetExitCodeProcess(child.hProcess, &result)) result = ERROR_GEN_FAILURE;
+        } else {
+            // Only terminate the disposable child created for this runtime probe.
+            static_cast<void>(TerminateProcess(child.hProcess, ERROR_TIMEOUT));
+        }
+        CloseHandle(child.hProcess);
+        return result == ERROR_SUCCESS ? 0 : 1;
+    }
+    if (argument_count == 2 && std::wstring_view{arguments[1]} == L"--check-runtime-worker") {
         hardwarescope::PawnIoExecutor runtime;
         return runtime.CheckRuntime() ? 0 : 1;
     }

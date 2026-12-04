@@ -1,11 +1,15 @@
 name: Qualify candidate installer failure recovery
 on:
   workflow_dispatch:
+    inputs:
+      candidate_tag:
+        required: true
+        default: v2.0.17
 permissions:
   contents: read
   actions: read
 jobs:
-  failure-after-replacement:
+  failed-prerequisite-preserves-install:
     runs-on: windows-latest
     timeout-minutes: 15
     steps:
@@ -13,6 +17,7 @@ jobs:
         shell: pwsh
         env:
           GH_TOKEN: ${{ github.token }}
+          CANDIDATE_TAG: ${{ inputs.candidate_tag }}
         run: |
           $ErrorActionPreference = 'Stop'
           if ($env:GITHUB_ACTIONS -ne 'true' -or $env:RUNNER_OS -ne 'Windows' -or $env:RUNNER_ENVIRONMENT -ne 'github-hosted') { throw 'Disposable hosted Windows only.' }
@@ -20,31 +25,39 @@ jobs:
           New-Item -ItemType Directory $root | Out-Null
           gh release download v2.0.12 --repo $env:GITHUB_REPOSITORY --pattern 'HardwareScope-Setup-2.0.12-x64.exe' --dir $root
           if ($LASTEXITCODE -ne 0) { throw 'Baseline download failed' }
-          gh run download 47250015896 --repo $env:GITHUB_REPOSITORY --name HardwareScope-2.0.16-x64 --dir $root
+          if ($env:CANDIDATE_TAG -notmatch '^v(?<version>[0-9]+\.[0-9]+\.[0-9]+)$') { throw 'Invalid tag.' }
+          $version = $Matches.version
+          $commit = gh api "repos/$env:GITHUB_REPOSITORY/commits/$env:CANDIDATE_TAG" --jq .sha
+          if ($LASTEXITCODE -ne 0) { throw 'Cannot resolve candidate.' }
+          $runs = @(gh run list --repo $env:GITHUB_REPOSITORY --workflow release.yml --commit $commit --status success --limit 1 --json databaseId | ConvertFrom-Json)
+          if ($runs.Count -ne 1) { throw 'No successful tagged build.' }
+          gh run download $runs[0].databaseId --repo $env:GITHUB_REPOSITORY --name "HardwareScope-$version-x64" --dir $root
           if ($LASTEXITCODE -ne 0) { throw 'Candidate download failed' }
           $baseline = Join-Path $root 'HardwareScope-Setup-2.0.12-x64.exe'
-          $candidate = Join-Path $root 'HardwareScope-Setup-2.0.16-x64.exe'
+          $candidateName = "HardwareScope-Setup-$version-x64.exe"
+          $candidate = Join-Path $root $candidateName
           if ((Get-FileHash $baseline).Hash -ne 'A3B3C0E13C84C35590C69C9416E5D7A3171AA5BE07A4E7C8F235A3FEF0FDD5C9') { throw 'Baseline hash mismatch' }
-          if ((Get-FileHash $candidate).Hash -ne '88FDE2E49ADCCBD3C8FA3E99F2CD8A2A709431E4DAFFD00A6EC6AE1E1982C7E4') { throw 'Candidate hash mismatch' }
+          $lines = @(Get-Content (Join-Path $root 'SHA256SUMS.txt') | Where-Object { $_ -match ('^[0-9a-fA-F]{64}\s+' + [regex]::Escape($candidateName) + '$') })
+          if ($lines.Count -ne 1 -or (Get-FileHash $candidate).Hash -ine ($lines[0] -split '\s+')[0]) { throw 'Candidate hash mismatch' }
           $setup = Start-Process $baseline -ArgumentList '/VERYSILENT /SUPPRESSMSGBOXES /NORESTART' -WindowStyle Hidden -Wait -PassThru
           if ($setup.ExitCode -ne 0) { throw 'Baseline install failed' }
           $install = Join-Path $env:ProgramFiles 'HardwareScope'
           $oldHashes = @{}
-          foreach ($name in @('HardwareScope.exe','HardwareScopeUpdater.exe','HardwareScopeSensorService.exe')) { $oldHashes[$name] = (Get-FileHash (Join-Path $install $name)).Hash }
+          Get-ChildItem $install -File | ForEach-Object { $oldHashes[$_.Name] = (Get-FileHash $_.FullName).Hash }
           Stop-Service HardwareScopeSensorService -ErrorAction Stop
           try {
-            # Keep prerequisite detection true but make LoadLibrary fail at the
-            # post-replacement runtime check. Do not alter the signed driver.
+            # Keep version detection true but fail the NEW preflight runtime probe.
+            # Verify that the previous install remains byte-identical.
             $runtime = Join-Path $env:ProgramFiles 'PawnIO/PawnIOLib.dll'
             $runtimeBackup = Join-Path $root 'PawnIOLib.original.dll'
             Copy-Item -LiteralPath $runtime -Destination $runtimeBackup
             [IO.File]::WriteAllBytes($runtime, [byte[]](0,1,2,3))
-            & (Join-Path $install 'HardwareScopeSensorService.exe') --check-runtime
-            if ($LASTEXITCODE -eq 0) { throw 'Runtime failure injection ineffective' }
             $log = Join-Path $root 'candidate-install.log'
-            $setup = Start-Process $candidate -ArgumentList "/VERYSILENT /SUPPRESSMSGBOXES /NORESTART /LOG=`"$log`"" -WindowStyle Hidden -Wait -PassThru
+            $setup = Start-Process $candidate -ArgumentList "/VERYSILENT /SUPPRESSMSGBOXES /NORESTART /LOG=`"$log`"" -WindowStyle Hidden -PassThru
+            if (-not $setup.WaitForExit(90000)) { $setup.Kill(); throw 'Candidate did not reject bad runtime within 90 seconds.' }
             "Candidate exit: $($setup.ExitCode)" | Tee-Object (Join-Path $root 'result.txt')
             if ($setup.ExitCode -eq 0) { throw 'Failure injection did not trigger; not a recovery pass' }
+            if (-not (Select-String -Path $log -SimpleMatch 'HardwareScope was not replaced')) { throw 'Expected preflight failure not recorded.' }
             $preserved = $true
             foreach ($name in $oldHashes.Keys) {
               $path = Join-Path $install $name

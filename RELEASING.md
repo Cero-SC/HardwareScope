@@ -46,10 +46,16 @@ antivirus, proxy, or network failures.
    the new `updates/latest.json` to `main`.
 
 Promotion is a maintainer gate, not a claim that GitHub branch protection is
-already configured. Required reviews/status checks and release permissions must
-be configured by the repository owner before broad distribution. An older or
-duplicate release event cannot regress or rewrite the stable manifest. A failed
-push caused by concurrent main changes must be rerun against fresh main.
+already configured. An explicit user-requested hardware-reference skip must be
+recorded as `skipped`, with the reason, and passed separately using
+`-HardwareReferenceWaiver`; it must never be recorded as a successful comparison.
+Installer failure evidence must state its scenario: the invalid-runtime test
+verifies rejection before replacement, not rollback after arbitrary power loss.
+
+Required reviews/status checks and release permissions must be configured by the
+repository owner before broad distribution. An older or duplicate release event
+cannot regress or rewrite the stable manifest. A failed push caused by concurrent
+main changes must be rerun against fresh main.
 
 `clean_install_validation.ps1` without `-PreviousInstallerPath` verifies clean
 installation and same-version reinstall only. Supply a strictly older native

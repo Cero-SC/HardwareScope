@@ -2,7 +2,8 @@ param(
     [Parameter(Mandatory)][string]$EvidencePath,
     [Parameter(Mandatory)][string]$InstallerPath,
     [Parameter(Mandatory)][string]$Version,
-    [Parameter(Mandatory)][string]$SourceCommit
+    [Parameter(Mandatory)][string]$SourceCommit,
+    [string]$HardwareReferenceWaiver
 )
 $ErrorActionPreference = 'Stop'
 $record = Get-Content -LiteralPath $EvidencePath -Raw -Encoding UTF8 | ConvertFrom-Json
@@ -13,6 +14,11 @@ if ($record.installerSha256 -notmatch '^[a-fA-F0-9]{64}$' -or $record.installerS
 $required = @('deterministic', 'production-ui', 'historical-upgrade', 'installer-recovery', 'fps-fixture', 'hardware-reference', 'resource-soak')
 foreach ($name in $required) {
     $entries = @($record.tests | Where-Object { $_.name -ceq $name })
+    if ($name -ceq 'hardware-reference' -and -not [string]::IsNullOrWhiteSpace($HardwareReferenceWaiver) -and
+        $entries.Count -eq 1 -and $entries[0].status -ceq 'skipped' -and -not [string]::IsNullOrWhiteSpace($entries[0].evidence)) {
+        Write-Warning "Hardware reference comparison explicitly waived: $HardwareReferenceWaiver"
+        continue
+    }
     if ($entries.Count -ne 1 -or $entries[0].status -cne 'passed' -or [string]::IsNullOrWhiteSpace($entries[0].evidence)) {
         throw "Required qualification missing or failed: $name"
     }

@@ -59,6 +59,7 @@ Source: "@CMAKE_CURRENT_SOURCE_DIR@/CODE_SIGNING_POLICY.md"; DestDir: "{app}"; F
 Source: "{#SourceDirectory}/resources/PawnIO-Modules-COPYING.txt"; DestDir: "{app}"; Flags: ignoreversion
 #ifndef SmokeTest
 Source: "{#SourceDirectory}/third_party/pawnio/PawnIO_setup.exe"; Flags: dontcopy
+Source: "{#BuildDirectory}/HardwareScopeNativeSensorService.exe"; DestName: "HardwareScopeRuntimeCheck.exe"; Flags: dontcopy
 #endif
 
 [Icons]
@@ -135,6 +136,14 @@ begin
       Exit;
     end;
   end;
+  { Validate with the NEW service before stopping/removing the OLD service or
+    replacing any installed files. This probe has a bounded runtime and no UI. }
+  ExtractTemporaryFile('HardwareScopeRuntimeCheck.exe');
+  if (not Exec(ExpandConstant('{tmp}\HardwareScopeRuntimeCheck.exe'), '--check-runtime', '', SW_HIDE, ewWaitUntilTerminated, ResultCode)) or (ResultCode <> 0) then
+  begin
+    Result := 'Hardware sensor access could not be verified. HardwareScope was not replaced. Repair PawnIO or restart Windows, then retry the update.';
+    Exit;
+  end;
   ServicePath := ExpandConstant('{app}\HardwareScopeSensorService.exe');
   if FileExists(ServicePath) then
   begin
@@ -149,8 +158,6 @@ var
 begin
   if CurStep = ssPostInstall then
   begin
-    if (not Exec(ExpandConstant('{app}\HardwareScopeSensorService.exe'), '--check-runtime', '', SW_HIDE, ewWaitUntilTerminated, ResultCode)) or (ResultCode <> 0) then
-      RaiseException('The PawnIO driver could not be opened. Restart Windows and run Setup again to repair hardware sensor access.');
     if (not Exec(ExpandConstant('{app}\HardwareScopeSensorService.exe'), '--install', '', SW_HIDE, ewWaitUntilTerminated, ResultCode)) or (ResultCode <> 0) then
       RaiseException('HardwareScope could not install its read-only sensor service.');
   end;

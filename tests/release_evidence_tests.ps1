@@ -32,7 +32,14 @@ try {
         catch { $rejected = $true }
         if (-not $rejected) { Write-Error "Validator accepted $scenario" }
     }
-    Write-Output 'PASS: release-evidence validator accepts only matching, complete qualification records (synthetic fixtures).'
+    ($record.tests | Where-Object name -eq 'hardware-reference').status = 'skipped'
+    [IO.File]::WriteAllText($evidence, ($record | ConvertTo-Json -Depth 6))
+    $rejected = $false
+    try { & $validator -EvidencePath $evidence -InstallerPath $installer -Version '0.0.1' -SourceCommit $commit | Out-Null }
+    catch { $rejected = $true }
+    if (-not $rejected) { throw 'Skipped comparison accepted without explicit waiver.' }
+    & $validator -EvidencePath $evidence -InstallerPath $installer -Version '0.0.1' -SourceCommit $commit -HardwareReferenceWaiver 'Synthetic explicit user waiver'
+    Write-Output 'PASS: release-evidence validator accepts matching evidence and requires explicit waiver for skipped comparison.'
 } finally {
     Remove-Item -LiteralPath $installer,$evidence -Force -ErrorAction SilentlyContinue
     Remove-Item -LiteralPath $directory -ErrorAction SilentlyContinue
