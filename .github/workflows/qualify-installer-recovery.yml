@@ -33,11 +33,14 @@ jobs:
           foreach ($name in @('HardwareScope.exe','HardwareScopeUpdater.exe','HardwareScopeSensorService.exe')) { $oldHashes[$name] = (Get-FileHash (Join-Path $install $name)).Hash }
           Stop-Service HardwareScopeSensorService -ErrorAction Stop
           try {
-            # Deliberately make hardware access fail at the post-replacement
-            # runtime check. Only this disposable runner's test driver is affected.
-            sc.exe stop PawnIO
-            sc.exe config PawnIO start= disabled
-            if ($LASTEXITCODE -ne 0) { throw 'Could not inject driver-start failure' }
+            # Keep prerequisite detection true but make LoadLibrary fail at the
+            # post-replacement runtime check. Do not alter the signed driver.
+            $runtime = Join-Path $env:ProgramFiles 'PawnIO/PawnIOLib.dll'
+            $runtimeBackup = Join-Path $root 'PawnIOLib.original.dll'
+            Copy-Item -LiteralPath $runtime -Destination $runtimeBackup
+            [IO.File]::WriteAllBytes($runtime, [byte[]](0,1,2,3))
+            & (Join-Path $install 'HardwareScopeSensorService.exe') --check-runtime
+            if ($LASTEXITCODE -eq 0) { throw 'Runtime failure injection ineffective' }
             $log = Join-Path $root 'candidate-install.log'
             $setup = Start-Process $candidate -ArgumentList "/VERYSILENT /SUPPRESSMSGBOXES /NORESTART /LOG=`"$log`"" -WindowStyle Hidden -Wait -PassThru
             "Candidate exit: $($setup.ExitCode)" | Tee-Object (Join-Path $root 'result.txt')
@@ -53,7 +56,7 @@ jobs:
             "Service registration retained: $($null -ne $service)" | Tee-Object (Join-Path $root 'result.txt') -Append
             if (-not $preserved -or $null -eq $service) { throw 'FAIL: interrupted upgrade did not restore previous binaries and service registration' }
           } finally {
-            sc.exe config PawnIO start= demand
+            if (Test-Path -LiteralPath $runtimeBackup) { Copy-Item -LiteralPath $runtimeBackup -Destination $runtime -Force }
           }
           Start-Service HardwareScopeSensorService
           'PASS: previous install restored and service restarts' | Tee-Object (Join-Path $root 'result.txt') -Append
