@@ -1,4 +1,4 @@
-param([Parameter(Mandatory)][string]$InstallerPath, [string]$PreviousInstallerPath, [string]$ProductionUiProbePath)
+param([Parameter(Mandatory)][string]$InstallerPath, [string]$PreviousInstallerPath, [string]$ProductionUiProbePath, [string]$UpdateRelaunchFixturePath)
 $ErrorActionPreference = 'Stop'
 # Destructive package tests are restricted to a disposable GitHub-hosted runner.
 if ($env:GITHUB_ACTIONS -ne 'true' -or $env:RUNNER_ENVIRONMENT -ne 'github-hosted') {
@@ -30,7 +30,27 @@ $secondScenario = if ($PreviousInstallerPath) { 'upgrade' } else { 'same-version
 foreach ($scenario in @('clean', $secondScenario)) {
     $log = Join-Path $env:RUNNER_TEMP "HardwareScope-$scenario.log"
     $scenarioInstaller = if ($scenario -eq 'clean') { $baselineInstaller } else { $installer }
-    Invoke-Package $scenarioInstaller @('/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', ('/LOG="' + $log + '"'))
+    if ($PreviousInstallerPath -and $scenario -eq 'upgrade' -and $UpdateRelaunchFixturePath) {
+        # Exercise the updater shipped to existing users, outside the directory
+        # that Setup replaces. The fixture proves successful relaunch without
+        # letting first-run UI rewrite the settings preservation test file.
+        $handoff = Join-Path $env:RUNNER_TEMP 'HardwareScopeUpdateHandoff.exe'
+        Copy-Item -LiteralPath (Join-Path $installDirectory 'HardwareScopeUpdater.exe') -Destination $handoff
+        $download = Join-Path $env:RUNNER_TEMP 'HardwareScope-candidate-update.exe'
+        Copy-Item -LiteralPath $scenarioInstaller -Destination $download
+        $hash = (Get-FileHash $download).Hash
+        $size = (Get-Item $download).Length
+        $marker = Join-Path $env:TEMP 'HardwareScopeNativeUpdateRelaunchFixture.txt'
+        if (Test-Path $marker) { Remove-Item -LiteralPath $marker }
+        $fixture = (Resolve-Path -LiteralPath $UpdateRelaunchFixturePath).Path
+        Invoke-Package $handoff @('--apply', ('"' + $download + '"'), '--size', $size, '--sha256', $hash, '--wait-pid', '4294967295', '--relaunch', ('"' + $fixture + '"'))
+        $deadline = [DateTime]::UtcNow.AddSeconds(10)
+        while (-not (Test-Path $marker) -and [DateTime]::UtcNow -lt $deadline) { Start-Sleep -Milliseconds 100 }
+        if (-not (Test-Path $marker)) { throw 'Updater did not relaunch after installing.' }
+        'PASS actual previous-version updater: verified installer, successful install, relaunch.' | Tee-Object -FilePath $log
+    } else {
+        Invoke-Package $scenarioInstaller @('/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', ('/LOG="' + $log + '"'))
+    }
     $service = Get-Service HardwareScopeSensorService
     $service.WaitForStatus('Running', [TimeSpan]::FromSeconds(20))
     if ($service.StartType -ne 'Automatic') { throw 'Sensor service is not automatic.' }

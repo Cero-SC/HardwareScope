@@ -33,7 +33,8 @@ jobs:
             'HardwareScopeNative',
             'HardwareScopeNativeSensorService',
             'HardwareScopeNativeTests',
-            'HardwareScopeNativeUpdaterRecoveryTests'
+            'HardwareScopeNativeUpdaterRecoveryTests',
+            'HardwareScopeNativeUpdateProbe'
           )
           foreach ($target in $targets) {
             cmake --build out/build/x64-release --config Release --target $target
@@ -42,6 +43,9 @@ jobs:
 
       - name: Run deterministic tests
         run: ctest --test-dir out/build/x64-release -C Release --output-on-failure
+
+      - name: Verify public Check for updates download path
+        run: ./out/build/x64-release/Release/HardwareScopeNativeUpdateProbe.exe --download
 
       - name: Install Inno Setup
         run: choco install innosetup -y --no-progress

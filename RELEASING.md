@@ -4,6 +4,25 @@ HardwareScope releases are built by GitHub Actions from the tagged source. The
 stable update manifest is changed only after GitHub has published and verified
 the release assets.
 
+## What counts as a shipped update
+
+A source push is not a shipped app update. Every user-facing release needs a new,
+strictly increasing version, a matching tag, a downloadable installer, and the
+verified stable manifest. Never reuse a version for different public binaries.
+Do not announce an update as available until **Publish verified update manifest**
+and its Windows production-client download check both succeed. If automation
+publishes a release without triggering its release event, manually run that
+workflow; it can safely retry without rewriting an older or equal manifest.
+
+Every main push checks the currently advertised public installer using the same
+manifest parser, Windows download code, size check, and SHA-256 validation as the
+app. Candidate release builds additionally stage the updater from the pinned
+2.0.12 public installer and use it to install the new package, verify all three
+installed binary versions, preserve settings, and prove relaunch with a fixture.
+The production UI probe separately checks the real application. This is a
+disposable-runner integration check, not a guarantee against every PC's UAC,
+antivirus, proxy, or network failures.
+
 ## Release process
 
 1. Update the version in `CMakeLists.txt` and add `RELEASE_NOTES_<version>.md`.

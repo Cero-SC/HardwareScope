@@ -116,9 +116,15 @@ jobs:
             $lines,
             [Text.UTF8Encoding]::new($false))
 
-      - name: Verify clean installation, same-version reinstall, driver access, and uninstall
+      - name: Download pinned previous public installer
         shell: pwsh
-        run: ./tests/clean_install_validation.ps1 -InstallerPath 'out/packages/HardwareScope-Setup-${{ steps.version.outputs.version }}-x64.exe'
+        run: |
+          Invoke-WebRequest 'https://github.com/Cero-SC/HardwareScope/releases/download/v2.0.12/HardwareScope-Setup-2.0.12-x64.exe' -OutFile out/previous-installer.exe
+          if ((Get-FileHash out/previous-installer.exe).Hash -ne 'A3B3C0E13C84C35590C69C9416E5D7A3171AA5BE07A4E7C8F235A3FEF0FDD5C9') { throw 'Previous installer checksum mismatch.' }
+
+      - name: Verify previous updater installs candidate, preserves settings, and relaunches
+        shell: pwsh
+        run: ./tests/clean_install_validation.ps1 -InstallerPath 'out/packages/HardwareScope-Setup-${{ steps.version.outputs.version }}-x64.exe' -PreviousInstallerPath out/previous-installer.exe -UpdateRelaunchFixturePath out/build/x64-release/Release/HardwareScopeNativeUpdateRelaunchFixture.exe
 
       - name: Upload release build artifact
         uses: actions/upload-artifact@v4

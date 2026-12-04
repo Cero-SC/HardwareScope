@@ -1,6 +1,7 @@
 name: Publish verified update manifest
 
 on:
+  workflow_dispatch:
   release:
     types: [published]
   workflow_run:
@@ -18,10 +19,13 @@ jobs:
   publish-manifest:
     if: >-
       ${{
+        github.event_name == 'workflow_dispatch' ||
         (github.event_name == 'release' && !github.event.release.draft && !github.event.release.prerelease) ||
         (github.event_name == 'workflow_run' && github.event.workflow_run.conclusion == 'success')
       }}
     runs-on: ubuntu-latest
+    outputs:
+      tag: ${{ steps.release.outputs.tag }}
     steps:
       - name: Check out main
         uses: actions/checkout@v5
@@ -41,6 +45,7 @@ jobs:
             TAG="$(gh release view --repo "$GITHUB_REPOSITORY" --json tagName --jq .tagName)"
           fi
           [[ "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          gh api "repos/$GITHUB_REPOSITORY/releases/tags/$TAG" --jq '(.draft == false) and (.prerelease == false)' | grep -qx true
           echo "tag=$TAG" >> "$GITHUB_OUTPUT"
           CURRENT="$(jq -r .version updates/latest.json)"
           INCOMING="${TAG#v}"
@@ -48,6 +53,7 @@ jobs:
           [[ "$CURRENT" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
           if [[ "$INCOMING" == "$CURRENT" || "$(printf '%s\n' "$CURRENT" "$INCOMING" | sort -V | tail -n1)" != "$INCOMING" ]]; then
             echo "promote=false" >> "$GITHUB_OUTPUT"
+            echo "tag=v$CURRENT" >> "$GITHUB_OUTPUT"
           else
             echo "promote=true" >> "$GITHUB_OUTPUT"
           fi
@@ -111,3 +117,34 @@ jobs:
           git add updates/latest.json
           git commit -m "Publish verified update manifest for ${{ steps.release.outputs.tag }}"
           git push origin HEAD:main
+
+  verify-public-client:
+    needs: publish-manifest
+    runs-on: windows-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          ref: main
+      - name: Build production update-client probe
+        shell: pwsh
+        run: |
+          cmake -S . -B out/update-check -A x64
+          if ($LASTEXITCODE -ne 0) { throw 'Configure failed.' }
+          cmake --build out/update-check --config Release --target HardwareScopeNativeUpdateProbe
+          if ($LASTEXITCODE -ne 0) { throw 'Probe build failed.' }
+      - name: Verify advertised version and installer through app download code
+        shell: pwsh
+        env:
+          EXPECTED_TAG: ${{ needs.publish-manifest.outputs.tag }}
+        run: |
+          $version = $env:EXPECTED_TAG.Substring(1)
+          # Allow bounded propagation of GitHub's raw-content cache.
+          for ($attempt = 0; $attempt -lt 10; $attempt++) {
+            & ./out/update-check/Release/HardwareScopeNativeUpdateProbe.exe --download $version
+            if ($LASTEXITCODE -eq 0) { exit 0 }
+            if ($attempt -lt 9) { Start-Sleep -Seconds 30 }
+          }
+          throw 'Public Check for updates path failed; release is not verified.'
