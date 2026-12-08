@@ -3,47 +3,14 @@
 #include <algorithm>
 #include <charconv>
 #include <cctype>
-#include <limits>
+#include <stdexcept>
 #include <utility>
+#include <set>
+#include <vector>
+#include <nlohmann/json.hpp>
 
 namespace hardwarescope {
 namespace {
-
-std::optional<std::string_view> JsonString(const std::string_view json, const std::string_view key) noexcept {
-    std::string token{"\""};
-    token.append(key);
-    token.append("\"");
-    const auto key_position = json.find(token);
-    if (key_position == std::string_view::npos) return std::nullopt;
-    const auto colon = json.find(':', key_position + token.size());
-    if (colon == std::string_view::npos) return std::nullopt;
-    const auto opening = json.find('"', colon + 1U);
-    if (opening == std::string_view::npos) return std::nullopt;
-    const auto closing = json.find('"', opening + 1U);
-    if (closing == std::string_view::npos) return std::nullopt;
-    const auto value = json.substr(opening + 1U, closing - opening - 1U);
-    if (value.find('\\') != std::string_view::npos) return std::nullopt;
-    return value;
-}
-
-std::optional<std::uint64_t> JsonInteger(const std::string_view json, const std::string_view key) noexcept {
-    std::string token{"\""};
-    token.append(key);
-    token.append("\"");
-    const auto key_position = json.find(token);
-    if (key_position == std::string_view::npos) return std::nullopt;
-    const auto colon = json.find(':', key_position + token.size());
-    if (colon == std::string_view::npos) return std::nullopt;
-    auto start = colon + 1U;
-    while (start < json.size() && std::isspace(static_cast<unsigned char>(json[start])) != 0) ++start;
-    auto end = start;
-    while (end < json.size() && std::isdigit(static_cast<unsigned char>(json[end])) != 0) ++end;
-    if (start == end) return std::nullopt;
-    std::uint64_t value{};
-    const auto parsed = std::from_chars(json.data() + start, json.data() + end, value);
-    if (parsed.ec != std::errc{} || parsed.ptr != json.data() + end) return std::nullopt;
-    return value;
-}
 
 bool ParseComponent(const std::string_view text, std::uint32_t& value) noexcept {
     if (text.empty() || text.size() > 10U) return false;
@@ -85,20 +52,45 @@ bool IsTrustedInstallerUrl(const std::wstring_view url) noexcept {
 
 std::optional<UpdateManifest> ParseUpdateManifest(const std::string_view json) noexcept {
     if (json.size() > 64U * 1024U) return std::nullopt;
-    const auto version_text = JsonString(json, "version");
-    const auto channel = JsonString(json, "channel");
-    const auto installer = JsonString(json, "installer");
-    const auto sha256 = JsonString(json, "sha256");
-    const auto size = JsonInteger(json, "size");
-    if (!version_text || !channel || !installer || !sha256 || !size || *channel != "stable") return std::nullopt;
-    const auto version = ParseSemanticVersion(*version_text);
-    if (!version || *size == 0U || *size > 512ULL * 1024ULL * 1024ULL || sha256->size() != 64U) return std::nullopt;
-    if (!std::all_of(sha256->begin(), sha256->end(), [](const char character) { return std::isxdigit(static_cast<unsigned char>(character)) != 0; })) return std::nullopt;
-    auto url = WidenAscii(*installer);
-    if (!IsTrustedInstallerUrl(url)) return std::nullopt;
-    std::string normalized_hash{*sha256};
-    std::transform(normalized_hash.begin(), normalized_hash.end(), normalized_hash.begin(), [](const char character) { return static_cast<char>(std::toupper(static_cast<unsigned char>(character))); });
-    return UpdateManifest{*version, std::move(url), std::move(normalized_hash), *size};
+    try {
+        using Json = nlohmann::json;
+        std::vector<std::set<std::string>> object_keys;
+        const auto document = Json::parse(json.begin(), json.end(),
+            [&object_keys](const int depth, const Json::parse_event_t event, Json& value) {
+                // Throw to abort parsing immediately, rather than filtering invalid subtrees.
+                if (depth > 32) throw std::invalid_argument("Manifest nesting limit");
+                if (event == Json::parse_event_t::object_start) object_keys.emplace_back();
+                else if (event == Json::parse_event_t::object_end) object_keys.pop_back();
+                else if (event == Json::parse_event_t::key &&
+                    !object_keys.back().insert(value.get<std::string>()).second)
+                    throw std::invalid_argument("Duplicate manifest key");
+                return true;
+            });
+        if (!document.is_object()) return std::nullopt;
+        for (const auto* field : {"version", "channel", "installer", "sha256"}) {
+            if (!document.contains(field) || !document.at(field).is_string()) return std::nullopt;
+        }
+        if (!document.contains("size") || !document.at("size").is_number_unsigned()) return std::nullopt;
+        const auto& version_text = document.at("version").get_ref<const std::string&>();
+        const auto& channel = document.at("channel").get_ref<const std::string&>();
+        const auto& installer = document.at("installer").get_ref<const std::string&>();
+        const auto& sha256 = document.at("sha256").get_ref<const std::string&>();
+        const auto size = document.at("size").get<std::uint64_t>();
+        if (channel != "stable") return std::nullopt;
+        // WinHTTP consumes a URL; reject decoded control/non-ASCII characters explicitly.
+        if (!std::all_of(installer.begin(), installer.end(), [](const unsigned char c) { return c >= 0x21U && c <= 0x7eU; })) return std::nullopt;
+        const auto version = ParseSemanticVersion(version_text);
+        if (!version || size == 0U || size > 512ULL * 1024ULL * 1024ULL || sha256.size() != 64U) return std::nullopt;
+        if (!std::all_of(sha256.begin(), sha256.end(), [](const char character) { return std::isxdigit(static_cast<unsigned char>(character)) != 0; })) return std::nullopt;
+        auto url = WidenAscii(installer);
+        if (!IsTrustedInstallerUrl(url)) return std::nullopt;
+        std::string normalized_hash{sha256};
+        std::transform(normalized_hash.begin(), normalized_hash.end(), normalized_hash.begin(), [](const char character) { return static_cast<char>(std::toupper(static_cast<unsigned char>(character))); });
+        return UpdateManifest{*version, std::move(url), std::move(normalized_hash), size};
+    } catch (...) {
+        // Includes malformed JSON, duplicate keys, excessive nesting, and allocation errors.
+        return std::nullopt;
+    }
 }
 
 } // namespace hardwarescope

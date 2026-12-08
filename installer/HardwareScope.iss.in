@@ -53,6 +53,7 @@ Source: "{#BuildDirectory}/HardwareScopeNativeSensorService.exe"; DestDir: "{app
 Source: "{#SourceDirectory}/resources/HardwareScope.ico"; DestDir: "{app}"; DestName: "HardwareScope.ico"; Flags: ignoreversion
 Source: "@CMAKE_CURRENT_SOURCE_DIR@/third_party/presentmon/PresentMon-2.4.1-x64.exe"; DestDir: "{app}"; DestName: "PresentMon.exe"; Flags: ignoreversion
 Source: "@CMAKE_CURRENT_SOURCE_DIR@/LICENSE.txt"; DestDir: "{app}"; Flags: ignoreversion
+Source: "{#SourceDirectory}/third_party/nlohmann/LICENSE.MIT"; DestDir: "{app}"; DestName: "nlohmann-json-LICENSE.txt"; Flags: ignoreversion
 Source: "@CMAKE_CURRENT_SOURCE_DIR@/THIRD_PARTY_NOTICES.md"; DestDir: "{app}"; Flags: ignoreversion
 Source: "@CMAKE_CURRENT_SOURCE_DIR@/PRIVACY.md"; DestDir: "{app}"; Flags: ignoreversion
 Source: "@CMAKE_CURRENT_SOURCE_DIR@/CODE_SIGNING_POLICY.md"; DestDir: "{app}"; Flags: ignoreversion

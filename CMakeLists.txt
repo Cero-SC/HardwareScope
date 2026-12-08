@@ -60,6 +60,7 @@ add_library(hardwarescope_core STATIC
 )
 
 target_include_directories(hardwarescope_core PUBLIC include)
+target_include_directories(hardwarescope_core SYSTEM PRIVATE third_party)
 target_compile_features(hardwarescope_core PUBLIC cxx_std_23)
 target_compile_definitions(hardwarescope_core PUBLIC
     UNICODE
@@ -287,6 +288,7 @@ endif()
 set_property(DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR} PROPERTY VS_STARTUP_PROJECT HardwareScopeNative)
 
 install(PROGRAMS $<TARGET_FILE:HardwareScopeNative> DESTINATION . RENAME HardwareScope.exe)
+install(FILES third_party/nlohmann/LICENSE.MIT DESTINATION . RENAME nlohmann-json-LICENSE.txt)
 install(PROGRAMS $<TARGET_FILE:HardwareScopeNativeUpdater> DESTINATION . RENAME HardwareScopeUpdater.exe)
 install(PROGRAMS $<TARGET_FILE:HardwareScopeNativeSensorService> DESTINATION . RENAME HardwareScopeSensorService.exe)
 install(PROGRAMS "${CMAKE_CURRENT_SOURCE_DIR}/third_party/presentmon/PresentMon-2.4.1-x64.exe" DESTINATION . RENAME PresentMon.exe)

@@ -1,5 +1,14 @@
 # Third-party notices
 
+## JSON for Modern C++ 3.12.0
+
+- Project: https://github.com/nlohmann/json/tree/v3.12.0
+- Unmodified single header: `third_party/nlohmann/json.hpp`.
+- SHA-256: `AAF127C04CB31C406E5B04A63F1AE89369FCCDE6D8FA7CDDA1ED4F32DFC5DE63`.
+- MIT License, copyright 2013-2025 Niels Lohmann.
+- Full license: `third_party/nlohmann/LICENSE.MIT`, distributed as `nlohmann-json-LICENSE.txt`.
+- Used only to parse update manifests; no runtime DLL dependency.
+
 HardwareScope 2.0's sensor implementations are informed by these audited upstream projects and pinned revisions.
 
 ## LibreHardwareMonitor 0.9.6

@@ -1390,6 +1390,36 @@ void TestUpdateManifestAndVerification() {
     const auto manifest = hardwarescope::ParseUpdateManifest(valid_manifest);
     Expect(manifest.has_value() && manifest->version == hardwarescope::SemanticVersion{2U, 0U, 1U}, "stable updater manifest parses an exact semantic version");
     Expect(manifest.has_value() && manifest->installer_size == 3U, "updater manifest retains the verified installer size");
+    const auto replace = [valid_manifest](const std::string_view from, const std::string_view to) {
+        auto text = std::string{valid_manifest};
+        text.replace(text.find(from), from.size(), to);
+        return text;
+    };
+    const auto nested = hardwarescope::ParseUpdateManifest(std::string{valid_manifest}.insert(1,
+        R"("previous":{"version":"1.0.0","size":999},"metadata":[{"version":"0.0.0"}],)"));
+    Expect(nested && nested->version == hardwarescope::SemanticVersion{2U, 0U, 1U} && nested->installer_size == 3U,
+        "nested fields and unknown metadata cannot shadow top-level update fields");
+    Expect(hardwarescope::ParseUpdateManifest(replace("stable", R"(st\u0061ble)")).has_value(), "valid JSON Unicode escapes decode before schema validation");
+    Expect(hardwarescope::ParseUpdateManifest(replace("https://", R"(https:\/\/)")).has_value(), "valid escaped URL slashes are accepted");
+    Expect(hardwarescope::ParseUpdateManifest(replace(R"("version")", R"("ver\u0073ion")")).has_value(), "escaped top-level key is decoded");
+    Expect(!hardwarescope::ParseUpdateManifest(replace(R"("version": "2.0.1")", R"("previous":{"version":"2.0.1"})")), "nested-only required field is rejected");
+    for (const auto* value : {"null", "true", "5", "{}", "[]"}) {
+        Expect(!hardwarescope::ParseUpdateManifest(replace(R"("2.0.1")", value)), "version must be a top-level string");
+    }
+    for (const auto* value : {"3.5", "3e1", "-3", "0", "03", "3junk", "true", "null", "\"3\"", "[]", "{}", "536870913", "18446744073709551616"}) {
+        Expect(!hardwarescope::ParseUpdateManifest(replace(R"("size": 3)", std::string{R"("size": )"} + value)), "size requires a bounded positive JSON integer, not a digit prefix");
+    }
+    for (const auto* prefix : {R"("version":"1.0.0",)", R"("ver\u0073ion":"1.0.0",)", R"("size":5,)"}) {
+        Expect(!hardwarescope::ParseUpdateManifest(std::string{valid_manifest}.insert(1, prefix)), "duplicate decoded manifest keys are rejected");
+    }
+    Expect(!hardwarescope::ParseUpdateManifest(std::string{valid_manifest} + "garbage"), "trailing junk is rejected");
+    Expect(!hardwarescope::ParseUpdateManifest(std::string{valid_manifest} + "{}"), "multiple JSON documents are rejected");
+    Expect(!hardwarescope::ParseUpdateManifest("[" + std::string{valid_manifest} + "]"), "root must be an object");
+    Expect(!hardwarescope::ParseUpdateManifest(replace("stable", R"(sta\qble)")), "invalid JSON escapes are rejected");
+    Expect(!hardwarescope::ParseUpdateManifest(replace("https://", R"(https://\u0000)")), "embedded NUL in installer URL is rejected");
+    Expect(!hardwarescope::ParseUpdateManifest(replace("stable", std::string(1, static_cast<char>(0xff)))), "invalid UTF-8 is rejected");
+    Expect(!hardwarescope::ParseUpdateManifest(std::string{valid_manifest}.insert(1, "\"extra\":" + std::string(40, '[') + "0" + std::string(40, ']') + ",")), "excessive nesting is rejected");
+    Expect(!hardwarescope::ParseUpdateManifest(std::string(65537, ' ')), "manifest input cap is enforced");
     Expect(hardwarescope::ParseSemanticVersion("v2.1.0") > hardwarescope::ParseSemanticVersion("2.0.9"), "semantic version comparison is numeric");
     Expect(!hardwarescope::ParseUpdateManifest(std::string{valid_manifest}.replace(valid_manifest.find("stable"), 6U, "beta  ")), "non-stable updater channels are rejected");
     Expect(hardwarescope::IsTrustedInstallerUrl(L"https://github.com/Aydren1/HardwareScope/releases/download/v2.0.4/HardwareScope-Setup-2.0.4-x64.exe"),
