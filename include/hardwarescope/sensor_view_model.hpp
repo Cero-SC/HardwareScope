@@ -36,9 +36,17 @@ struct SensorView final {
     std::uint32_t count{};
 };
 
+enum class SensorAlertLevel : std::uint8_t {
+    none,
+    warning,
+    critical,
+};
+
 [[nodiscard]] SensorSection ClassifySensor(const SensorValue& sensor) noexcept;
 [[nodiscard]] const wchar_t* SensorSectionName(SensorSection section) noexcept;
 [[nodiscard]] std::uint32_t SensorSectionColor(SensorSection section, const AppSettings& settings) noexcept;
+[[nodiscard]] SensorAlertLevel EvaluateSensorAlert(const SensorValue& sensor, const AppSettings& settings) noexcept;
+[[nodiscard]] std::uint32_t EffectiveSensorColor(const SensorValue& sensor, const AppSettings& settings) noexcept;
 [[nodiscard]] bool InitializeDefaultFavorites(const SensorSnapshot& snapshot, AppSettings& settings) noexcept;
 [[nodiscard]] SensorView BuildSensorView(
     const SensorSnapshot& snapshot,

@@ -34,21 +34,31 @@ PrivilegedSensorCollector::~PrivilegedSensorCollector() {
 bool PrivilegedSensorCollector::Initialize(const HINSTANCE resources) noexcept {
     Close();
     const auto amd = amd_provider_.Initialize(resources);
+    const auto intel = intel_provider_.Initialize(resources);
     const auto motherboard = motherboard_provider_.Initialize(resources);
     const auto memory = ddr5_provider_.Initialize(resources);
     const auto hotspot = nvidia_hotspot_provider_.InitializeHotspots(resources);
-    return amd || motherboard || memory || hotspot;
+    return amd || intel || motherboard || memory || hotspot;
 }
 
 void PrivilegedSensorCollector::Collect(SensorSnapshot& snapshot) noexcept {
     nvidia_hotspot_provider_.CollectHotspots(snapshot);
     motherboard_provider_.Collect(snapshot);
     ddr5_provider_.Collect(snapshot);
-    if (!amd_provider_.Available()) return;
-    AmdZenTemperatures temperatures{};
-    if (!amd_provider_.ReadTemperatures(temperatures)) return;
-    const auto* const hardware = amd_provider_.ProcessorName().empty() ? L"AMD Ryzen CPU" : amd_provider_.ProcessorName().c_str();
-    AppendAmdZenTemperatures(snapshot, temperatures, hardware);
+    if (amd_provider_.Available()) {
+        AmdZenTemperatures temperatures{};
+        if (amd_provider_.ReadTemperatures(temperatures)) {
+            const auto* const hardware = amd_provider_.ProcessorName().empty() ? L"AMD Ryzen CPU" : amd_provider_.ProcessorName().c_str();
+            AppendAmdZenTemperatures(snapshot, temperatures, hardware);
+        }
+    }
+    if (intel_provider_.Available()) {
+        IntelCpuTemperatures temperatures{};
+        if (intel_provider_.ReadTemperatures(temperatures)) {
+            const auto* const hardware = intel_provider_.ProcessorName().empty() ? L"Intel CPU" : intel_provider_.ProcessorName().c_str();
+            AppendIntelCpuTemperatures(snapshot, temperatures, hardware);
+        }
+    }
 }
 
 void AppendAmdZenTemperatures(SensorSnapshot& snapshot, const AmdZenTemperatures& temperatures, const wchar_t* hardware) noexcept {
@@ -61,16 +71,46 @@ void AppendAmdZenTemperatures(SensorSnapshot& snapshot, const AmdZenTemperatures
     }
 }
 
+void AppendIntelCpuTemperatures(SensorSnapshot& snapshot, const IntelCpuTemperatures& temperatures, const wchar_t* hardware) noexcept {
+    if (temperatures.package_valid && temperatures.package_celsius > 0.0) {
+        AppendSensor(snapshot, 0x0101'0000'0000'0001ULL, L"CPU Package", hardware, temperatures.package_celsius);
+    }
+    double core_max = 0.0;
+    bool has_core = false;
+    const auto count = temperatures.core_count < temperatures.core_celsius.size()
+        ? temperatures.core_count
+        : temperatures.core_celsius.size();
+    for (std::size_t index = 0U; index < count; ++index) {
+        const auto value = temperatures.core_celsius[index];
+        if (value <= 0.0) continue;
+        if (!has_core || value > core_max) {
+            core_max = value;
+            has_core = true;
+        }
+    }
+    if (has_core) {
+        AppendSensor(snapshot, 0x0101'0000'0000'0002ULL, L"Core Max", hardware, core_max);
+    }
+    for (std::size_t index = 0U; index < count; ++index) {
+        const auto value = temperatures.core_celsius[index];
+        if (value <= 0.0) continue;
+        std::array<wchar_t, 32U> name{};
+        static_cast<void>(swprintf_s(name.data(), name.size(), L"Core #%zu", index + 1U));
+        AppendSensor(snapshot, 0x0101'0000'0000'0100ULL + index, name.data(), hardware, value);
+    }
+}
+
 void PrivilegedSensorCollector::Close() noexcept {
     nvidia_hotspot_provider_.Close();
     amd_provider_.Close();
+    intel_provider_.Close();
     ddr5_provider_.Close();
     motherboard_provider_.Close();
 }
 
 bool PrivilegedSensorCollector::Available() const noexcept {
-    return amd_provider_.Available() || ddr5_provider_.Available() || motherboard_provider_.Available()
-        || nvidia_hotspot_provider_.HotspotsAvailable();
+    return amd_provider_.Available() || intel_provider_.Available() || ddr5_provider_.Available()
+        || motherboard_provider_.Available() || nvidia_hotspot_provider_.HotspotsAvailable();
 }
 
 } // namespace hardwarescope

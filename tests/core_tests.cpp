@@ -2211,6 +2211,8 @@ void BenchmarkSnapshotStore() {
 
 } // namespace
 
+int RunFeatureTests();
+
 int main() {
     TestWindowRegions();
     TestSnapshotStore();
@@ -2249,6 +2251,7 @@ int main() {
     TestPerFrameTelemetry();
     TestSensorExplanations();
     BenchmarkSnapshotStore();
+    failures += RunFeatureTests();
     if (failures != 0) {
         std::cerr << failures << " native foundation test(s) failed\n";
         return 1;

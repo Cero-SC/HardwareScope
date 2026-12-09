@@ -7,6 +7,11 @@ if(NOT NVIDIA_MODULE_SHA256 STREQUAL "2a51262b7215bf3ea82c0f507bc4af50243141f825
     message(FATAL_ERROR "Bundled NVIDIA PawnIO module checksum mismatch")
 endif()
 
+file(SHA256 "${CMAKE_CURRENT_SOURCE_DIR}/resources/IntelMSR.bin" INTEL_MSR_MODULE_SHA256)
+if(NOT INTEL_MSR_MODULE_SHA256 STREQUAL "30a5a302283de1e080dfee99e686eca91d7e53e911095cb91a320fb961f1ce12")
+    message(FATAL_ERROR "Bundled IntelMSR PawnIO module checksum mismatch")
+endif()
+
 # Refuse to package an unexpected prerequisite, even in offline/local builds.
 file(SHA256 "${CMAKE_CURRENT_SOURCE_DIR}/third_party/pawnio/PawnIO_setup.exe" PAWNIO_SHA256)
 if(NOT PAWNIO_SHA256 STREQUAL "1f519a22e47187f70a1379a48ca604981c4fcf694f4e65b734aaa74a9fba3032")
@@ -30,6 +35,7 @@ add_library(hardwarescope_core STATIC
     src/amd_zen_provider.cpp
     src/app_settings.cpp
     src/ddr5_temperature_provider.cpp
+    src/diagnostics_report.cpp
     src/file_verification.cpp
     src/frame_rate_tracker.cpp
     src/frame_sample_bridge.cpp
@@ -37,6 +43,7 @@ add_library(hardwarescope_core STATIC
     src/game_detector.cpp
     src/game_profiles.cpp
     src/graph_model.cpp
+    src/intel_cpu_provider.cpp
     src/legacy_settings_migration.cpp
     src/monitoring_control.cpp
     src/osd_model.cpp
@@ -77,6 +84,7 @@ set(HARDWARESCOPE_APP_SOURCES
     src/main.cpp
     src/graph_window.cpp
     src/native_window.cpp
+    src/native_window_actions.cpp
     src/osd_window.cpp
     src/settings_window.cpp
     src/tray_panel_window.cpp
@@ -118,6 +126,7 @@ add_hardwarescope_app(HardwareScopeNativeInstrumented 1)
 
 add_executable(HardwareScopeNativeTests
     tests/core_tests.cpp
+    tests/feature_tests.cpp
 )
 target_link_libraries(HardwareScopeNativeTests PRIVATE hardwarescope_core)
 

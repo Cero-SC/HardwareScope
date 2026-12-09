@@ -2,6 +2,7 @@
 
 #include "hardwarescope/amd_zen_provider.hpp"
 #include "hardwarescope/ddr5_temperature_provider.hpp"
+#include "hardwarescope/intel_cpu_provider.hpp"
 #include "hardwarescope/nct6687_provider.hpp"
 #include "hardwarescope/nvidia_gpu_provider.hpp"
 #include "hardwarescope/sensor_snapshot.hpp"
@@ -11,6 +12,8 @@
 namespace hardwarescope {
 
 void AppendAmdZenTemperatures(SensorSnapshot& snapshot, const AmdZenTemperatures& temperatures,
+    const wchar_t* hardware) noexcept;
+void AppendIntelCpuTemperatures(SensorSnapshot& snapshot, const IntelCpuTemperatures& temperatures,
     const wchar_t* hardware) noexcept;
 
 class PrivilegedSensorCollector final {
@@ -29,6 +32,7 @@ public:
 
 private:
     AmdZenProvider amd_provider_{};
+    IntelCpuProvider intel_provider_{};
     Ddr5TemperatureProvider ddr5_provider_{};
     Nct6687Provider motherboard_provider_{};
     NvidiaGpuProvider nvidia_hotspot_provider_{};

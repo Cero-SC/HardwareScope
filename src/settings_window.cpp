@@ -1,5 +1,6 @@
 #include "hardwarescope/settings_window.hpp"
 #include "hardwarescope/app_commands.hpp"
+#include "hardwarescope/diagnostics_report.hpp"
 #include "hardwarescope/osd_model.hpp"
 #include "hardwarescope/ui_palette.hpp"
 #include "hardwarescope/update_coordinator.hpp"
@@ -38,9 +39,16 @@ constexpr int kOsdPreviewControl = 21;
 constexpr int kOsdOrderListControl = 22;
 constexpr UINT_PTR kSettingsTransferTimer = 0x48535452U;
 
+enum class TransferKind : std::uint8_t {
+    export_settings,
+    import_settings,
+    export_diagnostics,
+};
+
 struct SettingsTransfer final {
     AppSettings settings;
-    bool exporting{};
+    DiagnosticsContext diagnostics;
+    TransferKind kind{TransferKind::export_settings};
     bool success{};
     std::atomic<bool> done{};
 };
@@ -95,11 +103,15 @@ struct DialogState final {
     HWND reset_interval{};
     HWND updates{};
     HWND check_updates{};
+    HWND export_diagnostics{};
     HWND export_settings{};
     HWND import_settings{};
     std::shared_ptr<SettingsTransfer> transfer;
     HWND show_osd{};
     HWND osd_hotkey{};
+    HWND temp_alerts_enabled{};
+    HWND temp_warning_celsius{};
+    HWND temp_critical_celsius{};
     HWND position{};
     HWND layout{};
     HWND opacity{};
@@ -823,6 +835,7 @@ void BuildControls(DialogState& state) {
     state.start_minimized = Check(state, L"Start minimized to the notification tray", state.draft.start_minimized, 254, 0);
     state.updates = Check(state, L"Automatically check for stable updates", state.draft.automatic_updates, 306, 0);
     state.check_updates = PushButton(state, L"Check for updates", 42, 358, 180, 36, kSettingsCheckUpdatesCommand, 0);
+    state.export_diagnostics = PushButton(state, L"Export diagnostics", 234, 358, 190, 36, kSettingsExportDiagnosticsCommand, 0);
     Label(state, L"Interface text size", 414, 0);
     state.text_scale = Combo(state, 414, 0, {{L"Standard — 100%", 100U}, {L"Large — 115%", 115U}, {L"Extra large — 130%", 130U}}, state.draft.interface_text_scale_percent);
     state.high_contrast = Check(state, L"Use stronger contrast for text, borders, and selections", state.draft.high_contrast, 454, 0);
@@ -840,6 +853,15 @@ void BuildControls(DialogState& state) {
 
     state.show_osd = Check(state, L"Show the on-screen display", state.draft.show_osd, 82, 1, 32, 270);
     state.osd_hotkey = Check(state, L"Enable global Ctrl+Shift+O overlay shortcut", state.draft.osd_hotkey_enabled, 482, 1, 32, 270);
+    state.temp_alerts_enabled = Check(state, L"Highlight high temperatures", state.draft.temperature_alerts_enabled, 518, 1, 32, 270);
+    Label(state, L"Warn", 554, 1, 32, 48);
+    state.temp_warning_celsius = ComboAt(state, 84, 554, 82, 1, {
+        {L"65 °C", 65U}, {L"70 °C", 70U}, {L"75 °C", 75U}, {L"80 °C", 80U},
+        {L"85 °C", 85U}, {L"90 °C", 90U}, {L"95 °C", 95U}}, state.draft.temperature_warning_celsius);
+    Label(state, L"Crit", 554, 1, 174, 38);
+    state.temp_critical_celsius = ComboAt(state, 214, 554, 82, 1, {
+        {L"75 °C", 75U}, {L"80 °C", 80U}, {L"85 °C", 85U}, {L"90 °C", 90U},
+        {L"95 °C", 95U}, {L"100 °C", 100U}, {L"105 °C", 105U}}, state.draft.temperature_critical_celsius);
     Label(state, L"Telemetry corner", 122, 1, 32, 125);
     state.position = ComboAt(state, 155, 122, 140, 1, {{L"Top left", 0U}, {L"Top right", 1U}, {L"Bottom left", 2U}, {L"Bottom right", 3U}}, static_cast<std::uint32_t>(state.draft.osd_position));
     state.fps_separate_position = Check(state, L"Separate FPS position", state.draft.fps_separate_position, 162, 1, 32, 270);
@@ -1005,6 +1027,9 @@ void ReadControls(DialogState& state) noexcept {
     state.draft.automatic_updates = Checked(state.updates);
     state.draft.show_osd = Checked(state.show_osd);
     state.draft.osd_hotkey_enabled = Checked(state.osd_hotkey);
+    state.draft.temperature_alerts_enabled = Checked(state.temp_alerts_enabled);
+    state.draft.temperature_warning_celsius = ComboValue(state.temp_warning_celsius, state.draft.temperature_warning_celsius);
+    state.draft.temperature_critical_celsius = ComboValue(state.temp_critical_celsius, state.draft.temperature_critical_celsius);
     state.draft.osd_position = static_cast<OsdPosition>(ComboValue(state.position, 0U));
     state.draft.osd_layout = static_cast<OsdLayout>(ComboValue(state.layout, 0U));
     state.draft.osd_opacity_percent = ComboValue(state.opacity, state.draft.osd_opacity_percent);
@@ -1099,6 +1124,9 @@ void ApplyDraftToControls(DialogState& state) noexcept {
     SendMessageW(state.updates, BM_SETCHECK, state.draft.automatic_updates ? BST_CHECKED : BST_UNCHECKED, 0);
     SendMessageW(state.show_osd, BM_SETCHECK, state.draft.show_osd ? BST_CHECKED : BST_UNCHECKED, 0);
     SendMessageW(state.osd_hotkey, BM_SETCHECK, state.draft.osd_hotkey_enabled ? BST_CHECKED : BST_UNCHECKED, 0);
+    SendMessageW(state.temp_alerts_enabled, BM_SETCHECK, state.draft.temperature_alerts_enabled ? BST_CHECKED : BST_UNCHECKED, 0);
+    SelectComboValue(state.temp_warning_celsius, state.draft.temperature_warning_celsius);
+    SelectComboValue(state.temp_critical_celsius, state.draft.temperature_critical_celsius);
     SelectComboValue(state.position, static_cast<std::uint32_t>(state.draft.osd_position));
     SelectComboValue(state.layout, static_cast<std::uint32_t>(state.draft.osd_layout));
     SelectComboValue(state.opacity, state.draft.osd_opacity_percent);
@@ -1180,6 +1208,21 @@ std::optional<std::filesystem::path> SelectSettingsPath(const HWND owner, const 
         | (save ? OFN_OVERWRITEPROMPT : OFN_FILEMUSTEXIST);
     const auto accepted = save ? GetSaveFileNameW(&dialog) : GetOpenFileNameW(&dialog);
     return accepted ? std::optional<std::filesystem::path>{path.data()} : std::nullopt;
+}
+
+std::optional<std::filesystem::path> SelectDiagnosticsPath(const HWND owner) noexcept {
+    std::array<wchar_t, MAX_PATH> path{};
+    static_cast<void>(wcscpy_s(path.data(), path.size(), L"HardwareScope-diagnostics.md"));
+    constexpr wchar_t filter[] = L"Markdown report (*.md)\0*.md\0Text file (*.txt)\0*.txt\0All files (*.*)\0*.*\0\0";
+    OPENFILENAMEW dialog{};
+    dialog.lStructSize = sizeof(dialog);
+    dialog.hwndOwner = owner;
+    dialog.lpstrFilter = filter;
+    dialog.lpstrFile = path.data();
+    dialog.nMaxFile = static_cast<DWORD>(path.size());
+    dialog.lpstrDefExt = L"md";
+    dialog.Flags = OFN_EXPLORER | OFN_PATHMUSTEXIST | OFN_NOCHANGEDIR | OFN_OVERWRITEPROMPT;
+    return GetSaveFileNameW(&dialog) ? std::optional<std::filesystem::path>{path.data()} : std::nullopt;
 }
 
 bool IsPushButton(const DialogState& state, const HWND control) noexcept {
@@ -1450,26 +1493,40 @@ void PreviewPalette(DialogState& state) noexcept {
     RedrawWindow(state.window, nullptr, nullptr, RDW_INVALIDATE | RDW_ERASE | RDW_ALLCHILDREN | RDW_FRAME);
 }
 
-void StartSettingsTransfer(DialogState& state, const std::filesystem::path& path, const bool exporting) noexcept {
+void StartSettingsTransfer(DialogState& state, const std::filesystem::path& path, const TransferKind kind) noexcept {
     if (state.transfer) return;
     try {
         auto job = std::make_shared<SettingsTransfer>();
         job->settings = state.draft;
-        job->exporting = exporting;
+        job->kind = kind;
+        if (kind == TransferKind::export_diagnostics) {
+            job->diagnostics.app_version = HARDWARESCOPE_VERSION;
+            job->diagnostics.privileged_status = state.gaming.privileged_status;
+            job->diagnostics.fps_status = state.gaming.capture_status;
+            job->diagnostics.settings = state.draft;
+            if (state.snapshot != nullptr) CopySnapshot(*state.snapshot, job->diagnostics.snapshot);
+        }
         // The worker owns only a copied path and independent result, never the
         // dialog or HWND. Closing the dialog during I/O cannot dangle a callback.
         std::thread([job, path] {
-            const SettingsStore store(path);
-            job->success = job->exporting ? store.Save(job->settings) : store.Load(job->settings);
+            if (job->kind == TransferKind::export_diagnostics) {
+                job->success = WriteDiagnosticsReport(path, job->diagnostics);
+            } else {
+                const SettingsStore store(path);
+                job->success = job->kind == TransferKind::export_settings
+                    ? store.Save(job->settings)
+                    : store.Load(job->settings);
+            }
             job->done.store(true, std::memory_order_release);
         }).detach();
         state.transfer = std::move(job);
         EnableWindow(state.import_settings, FALSE);
         EnableWindow(state.export_settings, FALSE);
+        EnableWindow(state.export_diagnostics, FALSE);
         EnableWindow(GetDlgItem(state.window, kSave), FALSE);
         SetTimer(state.window, kSettingsTransferTimer, 100U, nullptr);
     } catch (...) {
-        MessageBoxW(state.window, L"Could not start the settings file operation.", L"Settings", MB_OK | MB_ICONWARNING);
+        MessageBoxW(state.window, L"Could not start the file operation.", L"Settings", MB_OK | MB_ICONWARNING);
     }
 }
 
@@ -1557,17 +1614,29 @@ LRESULT CALLBACK WindowProcedure(const HWND window, const UINT message, const WP
             const auto job = std::move(state->transfer);
             EnableWindow(state->import_settings, TRUE);
             EnableWindow(state->export_settings, TRUE);
+            EnableWindow(state->export_diagnostics, TRUE);
             EnableWindow(GetDlgItem(window, kSave), TRUE);
-            if (job->success && !job->exporting) {
+            if (job->success && job->kind == TransferKind::import_settings) {
                 state->draft = job->settings;
                 state->draft.onboarding_completed = true;
                 ApplyDraftToControls(*state);
                 PreviewPalette(*state);
             }
-            MessageBoxW(window, job->success
-                ? (job->exporting ? L"Settings exported successfully." : L"Settings imported. Review them, then choose Save settings to apply.")
-                : L"Could not read or write the settings file. Imports must be supported HardwareScope files no larger than 256 KiB.",
-                L"Settings", MB_OK | (job->success ? MB_ICONINFORMATION : MB_ICONWARNING));
+            const wchar_t* message_text = nullptr;
+            if (job->kind == TransferKind::export_diagnostics) {
+                message_text = job->success
+                    ? L"Diagnostics report exported successfully."
+                    : L"Could not write the diagnostics report.";
+            } else {
+                message_text = job->success
+                    ? (job->kind == TransferKind::export_settings
+                        ? L"Settings exported successfully."
+                        : L"Settings imported. Review them, then choose Save settings to apply.")
+                    : L"Could not read or write the settings file. Imports must be supported HardwareScope files no larger than 256 KiB.";
+            }
+            MessageBoxW(window, message_text,
+                job->kind == TransferKind::export_diagnostics ? L"Diagnostics" : L"Settings",
+                MB_OK | (job->success ? MB_ICONINFORMATION : MB_ICONWARNING));
         }
         return 0;
     case WM_COMMAND:
@@ -1627,14 +1696,22 @@ LRESULT CALLBACK WindowProcedure(const HWND window, const UINT message, const WP
             if (state->transfer) return 0;
             if (const auto path = SelectSettingsPath(window, true)) {
                 ReadControls(*state);
-                StartSettingsTransfer(*state, *path, true);
+                StartSettingsTransfer(*state, *path, TransferKind::export_settings);
             }
             return 0;
         }
         if (LOWORD(wparam) == kSettingsImportCommand) {
             if (state->transfer) return 0;
             if (const auto path = SelectSettingsPath(window, false)) {
-                StartSettingsTransfer(*state, *path, false);
+                StartSettingsTransfer(*state, *path, TransferKind::import_settings);
+            }
+            return 0;
+        }
+        if (LOWORD(wparam) == kSettingsExportDiagnosticsCommand) {
+            if (state->transfer) return 0;
+            if (const auto path = SelectDiagnosticsPath(window)) {
+                ReadControls(*state);
+                StartSettingsTransfer(*state, *path, TransferKind::export_diagnostics);
             }
             return 0;
         }

@@ -16,7 +16,8 @@ OsdHardwareGroup GroupFor(const SensorValue& sensor) noexcept {
     const std::wstring_view name{sensor.name.data()};
     const std::wstring_view hardware{sensor.hardware.data()};
     if (sensor.kind == SensorKind::frame_rate) return OsdHardwareGroup::fps;
-    if (Contains(name, L"CPU") || Contains(name, L"Tctl") || Contains(hardware, L"CPU") || Contains(hardware, L"Ryzen")) return OsdHardwareGroup::cpu;
+    if (Contains(name, L"CPU") || Contains(name, L"Tctl") || Contains(hardware, L"CPU")
+        || Contains(hardware, L"Ryzen") || Contains(hardware, L"Intel")) return OsdHardwareGroup::cpu;
     if (Contains(name, L"GPU") || Contains(hardware, L"NVIDIA") || Contains(hardware, L"Radeon")) return OsdHardwareGroup::gpu;
     if (Contains(name, L"Drive") || Contains(hardware, L"SSD") || Contains(hardware, L"NVMe")) return OsdHardwareGroup::storage;
     if (Contains(name, L"DIMM") || Contains(name, L"Memory")) return OsdHardwareGroup::memory;
@@ -81,7 +82,7 @@ std::vector<OsdDisplayItem> BuildOsdDisplayItems(const SensorSnapshot& snapshot,
             sensor.id,
             LabelFor(sensor) + L" " + FormattedValue(sensor),
             GroupFor(sensor),
-            SensorSectionColor(ClassifySensor(sensor), settings),
+            EffectiveSensorColor(sensor, settings),
             fps});
     };
 

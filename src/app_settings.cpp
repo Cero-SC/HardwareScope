@@ -138,6 +138,13 @@ void AppSettings::Normalize() noexcept {
     osd_scale_percent = std::clamp(osd_scale_percent, 50U, 250U);
     osd_spacing_px = std::min(osd_spacing_px, 64U);
     easy_temperature_mask &= easy_cpu_package | easy_gpu_core | easy_gpu_memory_junction;
+    temperature_warning_celsius = std::clamp(temperature_warning_celsius, 40U, 110U);
+    temperature_critical_celsius = std::clamp(
+        temperature_critical_celsius,
+        temperature_warning_celsius + 5U,
+        120U);
+    temperature_warning_color_rgb &= 0xFFFFFFU;
+    temperature_critical_color_rgb &= 0xFFFFFFU;
     fps_color_rgb &= 0xFFFFFFU;
     fps_scale_percent = std::clamp(fps_scale_percent, 50U, 300U);
     fps_refresh_interval_ms = std::clamp(fps_refresh_interval_ms, 50U, 500U);
@@ -299,6 +306,11 @@ bool SettingsStore::Load(AppSettings& destination) const noexcept {
         loaded.osd_background = BooleanValue(values, "osd_background", loaded.osd_background);
         loaded.easy_temperature_enabled = BooleanValue(values, "easy_temperature_enabled", loaded.easy_temperature_enabled);
         loaded.easy_temperature_mask = IntegerValue(values, "easy_temperature_mask", loaded.easy_temperature_mask);
+        loaded.temperature_alerts_enabled = BooleanValue(values, "temperature_alerts_enabled", loaded.temperature_alerts_enabled);
+        loaded.temperature_warning_celsius = IntegerValue(values, "temperature_warning_celsius", loaded.temperature_warning_celsius);
+        loaded.temperature_critical_celsius = IntegerValue(values, "temperature_critical_celsius", loaded.temperature_critical_celsius);
+        loaded.temperature_warning_color_rgb = IntegerValue(values, "temperature_warning_color_rgb", loaded.temperature_warning_color_rgb, 16);
+        loaded.temperature_critical_color_rgb = IntegerValue(values, "temperature_critical_color_rgb", loaded.temperature_critical_color_rgb, 16);
         loaded.fps_enabled = BooleanValue(values, "fps_enabled", loaded.fps_enabled);
         loaded.fps_game_only = BooleanValue(values, "fps_game_only", loaded.fps_game_only);
         loaded.fps_separate_position = BooleanValue(values, "fps_separate_position", loaded.fps_separate_position);
@@ -404,6 +416,11 @@ bool SettingsStore::Save(const AppSettings& settings) const noexcept {
         WriteBoolean(stream, "osd_background", normalized.osd_background);
         WriteBoolean(stream, "easy_temperature_enabled", normalized.easy_temperature_enabled);
         stream << "easy_temperature_mask=" << normalized.easy_temperature_mask << '\n';
+        WriteBoolean(stream, "temperature_alerts_enabled", normalized.temperature_alerts_enabled);
+        stream << "temperature_warning_celsius=" << normalized.temperature_warning_celsius << '\n';
+        stream << "temperature_critical_celsius=" << normalized.temperature_critical_celsius << '\n';
+        stream << "temperature_warning_color_rgb=" << std::uppercase << std::hex << std::setw(6) << std::setfill('0') << normalized.temperature_warning_color_rgb << std::dec << '\n';
+        stream << "temperature_critical_color_rgb=" << std::uppercase << std::hex << std::setw(6) << std::setfill('0') << normalized.temperature_critical_color_rgb << std::dec << '\n';
         WriteBoolean(stream, "fps_enabled", normalized.fps_enabled);
         WriteBoolean(stream, "fps_game_only", normalized.fps_game_only);
         WriteBoolean(stream, "fps_separate_position", normalized.fps_separate_position);

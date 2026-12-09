@@ -168,6 +168,8 @@ private:
     Microsoft::WRL::ComPtr<ID2D1SolidColorBrush> muted_brush_{};
     Microsoft::WRL::ComPtr<ID2D1SolidColorBrush> accent_brush_{};
     std::array<Microsoft::WRL::ComPtr<ID2D1SolidColorBrush>, static_cast<std::size_t>(SensorSection::count)> section_brushes_{};
+    Microsoft::WRL::ComPtr<ID2D1SolidColorBrush> warning_brush_{};
+    Microsoft::WRL::ComPtr<ID2D1SolidColorBrush> critical_brush_{};
     Microsoft::WRL::ComPtr<ID2D1SolidColorBrush> line_brush_{};
     Microsoft::WRL::ComPtr<ID2D1SolidColorBrush> header_brush_{};
     Microsoft::WRL::ComPtr<ID2D1SolidColorBrush> surface_brush_{};

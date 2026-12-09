@@ -5,7 +5,7 @@ This is an implementation inventory, not a certification of every model or drive
 | Area | Implemented boundary | Required validation before claiming a device supported |
 |---|---|---|
 | CPU temperature | AMD Zen provider and selected family/model CCD register paths | CPU/firmware-specific idle/load comparison; stable physical CCD IDs |
-| Intel CPU temperature | No native temperature provider currently implemented | Remains unsupported; generic CPU usage is separate |
+| Intel CPU temperature | PawnIO IntelMSR package and per-core DTS thermal paths (`MSR_IA32_TEMPERATURE_TARGET`, `IA32_PACKAGE_THERM_STATUS`, `IA32_THERM_STATUS`) | Intel desktop/mobile TjMax and P/E-core validation against HWiNFO before claiming device certification |
 | NVIDIA GPU | NVAPI core telemetry, model-dependent supplemental thermal paths, PCI-matched NVML | Model/driver channel validity and multi-GPU identity; never infer adapter mapping from enumeration order |
 | AMD GPU | Implemented vendor telemetry/PMLog paths | Model/driver scaling and reordered-adapter identity |
 | Motherboard | Selected Nuvoton NCT6687/NCT6799 paths | Board-specific labels/registers, lock contention and fan/voltage validation |

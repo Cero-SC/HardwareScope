@@ -1,5 +1,6 @@
 #include "hardwarescope/sensor_view_model.hpp"
 
+#include <cmath>
 #include <cwctype>
 
 namespace hardwarescope {
@@ -93,6 +94,28 @@ std::uint32_t SensorSectionColor(const SensorSection section, const AppSettings&
     case SensorSection::count: break;
     }
     return color == AppSettings::kMatchAccentColor ? settings.text_color_rgb : color & 0xFFFFFFU;
+}
+
+SensorAlertLevel EvaluateSensorAlert(const SensorValue& sensor, const AppSettings& settings) noexcept {
+    if (!settings.temperature_alerts_enabled || !sensor.available
+        || sensor.kind != SensorKind::temperature || sensor.unit != SensorUnit::celsius
+        || !std::isfinite(sensor.current)) {
+        return SensorAlertLevel::none;
+    }
+    if (sensor.current >= static_cast<double>(settings.temperature_critical_celsius)) {
+        return SensorAlertLevel::critical;
+    }
+    if (sensor.current >= static_cast<double>(settings.temperature_warning_celsius)) {
+        return SensorAlertLevel::warning;
+    }
+    return SensorAlertLevel::none;
+}
+
+std::uint32_t EffectiveSensorColor(const SensorValue& sensor, const AppSettings& settings) noexcept {
+    const auto alert = EvaluateSensorAlert(sensor, settings);
+    if (alert == SensorAlertLevel::critical) return settings.temperature_critical_color_rgb & 0xFFFFFFU;
+    if (alert == SensorAlertLevel::warning) return settings.temperature_warning_color_rgb & 0xFFFFFFU;
+    return SensorSectionColor(ClassifySensor(sensor), settings);
 }
 
 bool InitializeDefaultFavorites(const SensorSnapshot& snapshot, AppSettings& settings) noexcept {

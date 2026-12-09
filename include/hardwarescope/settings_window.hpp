@@ -12,6 +12,7 @@ namespace hardwarescope {
 struct GamingSettingsContext final {
     std::wstring selected_game;
     std::wstring capture_status;
+    std::wstring privileged_status;
     std::wstring recording_directory;
     bool preset_active{};
     bool recording{};

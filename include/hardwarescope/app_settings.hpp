@@ -86,6 +86,12 @@ struct AppSettings final {
     std::uint32_t easy_temperature_mask{
         easy_cpu_package | easy_gpu_core | easy_gpu_memory_junction};
 
+    bool temperature_alerts_enabled{true};
+    std::uint32_t temperature_warning_celsius{80U};
+    std::uint32_t temperature_critical_celsius{95U};
+    std::uint32_t temperature_warning_color_rgb{0xFFB347U};
+    std::uint32_t temperature_critical_color_rgb{0xFF5A67U};
+
     bool fps_enabled{true};
     bool fps_game_only{true};
     bool fps_separate_position{};

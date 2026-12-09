@@ -17,6 +17,7 @@ constexpr int kSettingsCheckUpdatesCommand = 3;
 constexpr int kSettingsExportCommand = 4;
 constexpr int kSettingsImportCommand = 5;
 constexpr int kSettingsResetMinMaxCommand = 6;
+constexpr int kSettingsExportDiagnosticsCommand = 7;
 constexpr int kSettingsSensorListControl = 20;
 constexpr int kUpdateNowButton = 1'001;
 constexpr int kUpdateLaterButton = 1'002;
