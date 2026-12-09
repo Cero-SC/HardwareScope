@@ -42,6 +42,13 @@ HardwareScope's DIMM provider is intentionally read-only. It does not use the up
 - Corresponding complete upstream source archive: `third_party/pawnio/PawnIO.Modules-0.2.12-source.tar.gz`, obtained from https://api.github.com/repos/namazso/PawnIO.Modules/tarball/0.2.12.
 - Source archive SHA-256: `8F84923578D6E4C4DEEF6CA311C7819C1D71B4BA7609F49BBC49D5C31062D21B`. The upstream license and build sources are retained in that archive.
 
+### Intel CPU MSR thermal reader
+
+- Unmodified signed `resources/IntelMSR.bin` from the official PawnIO.Modules 0.2.12 release (`release_0_2_12.zip`), matching `IntelMSR.p` inside `third_party/pawnio/PawnIO.Modules-0.2.12-source.tar.gz`.
+- SHA-256: `30A5A302283DE1E080DFEE99E686ECA91D7E53E911095CB91A320FB961F1CE12`.
+- Module copyright: 2025 namazso; LGPL-2.1-or-later.
+- Only `ioctl_read_msr` is used on thermal read registers (`MSR_IA32_TEMPERATURE_TARGET`, `MSR_IA32_PACKAGE_THERM_STATUS`, `MSR_IA32_THERM_STATUS`). `ioctl_write_msr` is never invoked.
+
 The full license text accompanying the embedded PawnIO modules is retained in `resources/PawnIO-Modules-COPYING.txt`.
 It is also included in installed and portable packages as `PawnIO-Modules-COPYING.txt`.
 
@@ -57,6 +64,7 @@ It is also included in installed and portable packages as `PawnIO-Modules-COPYIN
 ## PresentMon 2.4.1
 
 - Project: https://github.com/GameTechDev/PresentMon
+- SHA-256 (`third_party/presentmon/PresentMon-2.4.1-x64.exe`): `D74183E7AE630F72CD3690BE0373ECBFDC6CBB86578148AAB8FA2A7166068F34`
 - License: MIT
 - The official x64 console runtime is packaged as HardwareScope's privileged,
   game-only frame-event analysis backend. HardwareScope consumes only its

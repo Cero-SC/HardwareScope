@@ -18,6 +18,11 @@ if(NOT PAWNIO_SHA256 STREQUAL "1f519a22e47187f70a1379a48ca604981c4fcf694f4e65b73
     message(FATAL_ERROR "Bundled PawnIO 2.2.0 checksum mismatch")
 endif()
 
+file(SHA256 "${CMAKE_CURRENT_SOURCE_DIR}/third_party/presentmon/PresentMon-2.4.1-x64.exe" PRESENTMON_SHA256)
+if(NOT PRESENTMON_SHA256 STREQUAL "d74183e7ae630f72cd3690be0373ecbfdc6cbb86578148aab8fa2a7166068f34")
+    message(FATAL_ERROR "Bundled PresentMon 2.4.1 checksum mismatch")
+endif()
+
 configure_file(installer/HardwareScope.iss.in HardwareScope.iss @ONLY)
 configure_file(resources/HardwareScopeVersion.rc.in HardwareScopeVersion.rc @ONLY)
 set(HARDWARESCOPE_VERSION_RESOURCE "${CMAKE_CURRENT_BINARY_DIR}/HardwareScopeVersion.rc")
@@ -87,6 +92,7 @@ set(HARDWARESCOPE_APP_SOURCES
     src/native_window_actions.cpp
     src/osd_window.cpp
     src/settings_window.cpp
+    src/settings_window_render.cpp
     src/tray_panel_window.cpp
     src/update_prompt_window.cpp
     resources/HardwareScope.rc
