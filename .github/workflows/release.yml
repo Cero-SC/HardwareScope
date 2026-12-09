@@ -17,7 +17,7 @@ jobs:
     runs-on: windows-latest
     steps:
       - name: Check out tagged source
-        uses: actions/checkout@v5
+        uses: actions/checkout@v7
 
       - name: Validate tag and project version
         id: version
