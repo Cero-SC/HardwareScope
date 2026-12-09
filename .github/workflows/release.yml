@@ -145,7 +145,7 @@ jobs:
           if-no-files-found: ignore
 
       - name: Publish GitHub release
-        uses: softprops/action-gh-release@v2
+        uses: softprops/action-gh-release@v3
         with:
           name: HardwareScope ${{ steps.version.outputs.version }}
           body_path: ${{ steps.version.outputs.notes }}
