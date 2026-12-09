@@ -8,7 +8,7 @@ This is an implementation inventory, not a certification of every model or drive
 | Intel CPU temperature | PawnIO IntelMSR package and per-core DTS thermal paths (`MSR_IA32_TEMPERATURE_TARGET`, `IA32_PACKAGE_THERM_STATUS`, `IA32_THERM_STATUS`) | Intel desktop/mobile TjMax and P/E-core validation against HWiNFO before claiming device certification |
 | NVIDIA GPU | NVAPI core telemetry, model-dependent supplemental thermal paths, PCI-matched NVML | Model/driver channel validity and multi-GPU identity; never infer adapter mapping from enumeration order |
 | AMD GPU | Implemented vendor telemetry/PMLog paths | Model/driver scaling and reordered-adapter identity |
-| Motherboard | Selected Nuvoton NCT6687/NCT6799 paths | Board-specific labels/registers, lock contention and fan/voltage validation |
+| Motherboard | Selected Nuvoton NCT6687/NCT6796/NCT6797/NCT6798/NCT6799 paths | Board-specific labels/registers, lock contention and fan/voltage validation |
 | Memory temperature | Implemented DDR5 SPD/SMBus path | Controller/DIMM compatibility; missing readings remain unavailable |
 | Storage | Implemented Windows storage/NVMe interfaces | Composite vs auxiliary sensors, firmware and failure behavior |
 | Game FPS | PresentMon 2.4.1 application presentation intervals | Supported game/API, stream selection, severe stalls and capture transitions |

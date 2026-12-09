@@ -8,6 +8,7 @@
 
 #include <array>
 #include <charconv>
+#include <chrono>
 #include <fstream>
 #include <string>
 #include <vector>
@@ -24,7 +25,12 @@ struct InternetHandle final {
     ~InternetHandle() { if (value != nullptr) WinHttpCloseHandle(value); }
 };
 
-bool OpenUrl(const std::wstring_view url, InternetHandle& session, InternetHandle& connection, InternetHandle& request) noexcept {
+bool OpenUrl(
+    const std::wstring_view url,
+    InternetHandle& session,
+    InternetHandle& connection,
+    InternetHandle& request,
+    const bool bypass_cache = false) noexcept {
     URL_COMPONENTS components{};
     components.dwStructSize = sizeof(components);
     components.dwHostNameLength = static_cast<DWORD>(-1);
@@ -39,9 +45,12 @@ bool OpenUrl(const std::wstring_view url, InternetHandle& session, InternetHandl
     static_cast<void>(WinHttpSetTimeouts(session.value, 5'000, 5'000, 10'000, 15'000));
     connection.value = WinHttpConnect(session.value, host.c_str(), components.nPort, 0U);
     if (connection.value == nullptr) return false;
-    request.value = WinHttpOpenRequest(connection.value, L"GET", path.c_str(), nullptr, WINHTTP_NO_REFERER, WINHTTP_DEFAULT_ACCEPT_TYPES, WINHTTP_FLAG_SECURE);
+    const DWORD request_flags = WINHTTP_FLAG_SECURE | (bypass_cache ? WINHTTP_FLAG_REFRESH : 0U);
+    request.value = WinHttpOpenRequest(connection.value, L"GET", path.c_str(), nullptr, WINHTTP_NO_REFERER, WINHTTP_DEFAULT_ACCEPT_TYPES, request_flags);
     if (request.value == nullptr) return false;
-    if (!WinHttpSendRequest(request.value, WINHTTP_NO_ADDITIONAL_HEADERS, 0U, WINHTTP_NO_REQUEST_DATA, 0U, 0U, 0U)
+    const wchar_t* const headers = bypass_cache ? L"Cache-Control: no-cache\r\nPragma: no-cache\r\n" : WINHTTP_NO_ADDITIONAL_HEADERS;
+    const DWORD headers_length = bypass_cache ? static_cast<DWORD>(-1) : 0U;
+    if (!WinHttpSendRequest(request.value, headers, headers_length, WINHTTP_NO_REQUEST_DATA, 0U, 0U, 0U)
         || !WinHttpReceiveResponse(request.value, nullptr)) return false;
     DWORD status{};
     DWORD status_size = sizeof(status);
@@ -49,12 +58,16 @@ bool OpenUrl(const std::wstring_view url, InternetHandle& session, InternetHandl
         && status == HTTP_STATUS_OK;
 }
 
-bool DownloadMemory(const std::wstring_view url, const std::size_t maximum, std::string& destination) noexcept {
+bool DownloadMemory(
+    const std::wstring_view url,
+    const std::size_t maximum,
+    std::string& destination,
+    const bool bypass_cache = false) noexcept {
     try {
         InternetHandle session{};
         InternetHandle connection{};
         InternetHandle request{};
-        if (!OpenUrl(url, session, connection, request)) return false;
+        if (!OpenUrl(url, session, connection, request, bypass_cache)) return false;
         destination.clear();
         std::array<char, 16U * 1024U> buffer{};
         for (;;) {
@@ -95,9 +108,27 @@ std::wstring Quote(const std::wstring_view argument) {
 
 } // namespace
 
-UpdateCheckResult CheckStableUpdate(const SemanticVersion& installed_version) noexcept {
+std::wstring BuildManifestRequestUrl(const bool bypass_cache, const std::uint64_t nonce) {
+    if (!bypass_cache) return std::wstring{kManifestUrl};
+    auto stamp = nonce;
+    if (stamp == 0U) {
+        const auto seconds = std::chrono::duration_cast<std::chrono::seconds>(
+            std::chrono::system_clock::now().time_since_epoch()).count();
+        stamp = seconds > 0 ? static_cast<std::uint64_t>(seconds) : 1U;
+    }
+    return std::wstring{kManifestUrl} + L"?t=" + std::to_wstring(stamp);
+}
+
+UpdateCheckResult CheckStableUpdate(const SemanticVersion& installed_version, const bool bypass_cache) noexcept {
     std::string json;
-    if (!DownloadMemory(kManifestUrl, 64U * 1024U, json)) return UpdateCheckResult{UpdateCheckStatus::failed, {}, GetLastError()};
+    try {
+        const auto url = BuildManifestRequestUrl(bypass_cache);
+        if (!DownloadMemory(url, 64U * 1024U, json, bypass_cache)) {
+            return UpdateCheckResult{UpdateCheckStatus::failed, {}, GetLastError()};
+        }
+    } catch (...) {
+        return UpdateCheckResult{UpdateCheckStatus::failed, {}, ERROR_OUTOFMEMORY};
+    }
     const auto manifest = ParseUpdateManifest(json);
     if (!manifest) return UpdateCheckResult{UpdateCheckStatus::failed, {}, ERROR_INVALID_DATA};
     return UpdateCheckResult{manifest->version > installed_version ? UpdateCheckStatus::available : UpdateCheckStatus::current, *manifest, ERROR_SUCCESS};

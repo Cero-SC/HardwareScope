@@ -47,10 +47,12 @@ unsigned __stdcall CheckThread(void* const parameter) noexcept {
             completion.system_error = ERROR_CRC;
         }
     } else {
-        auto check = CheckStableUpdate(SemanticVersion{
-            HARDWARESCOPE_VERSION_MAJOR,
-            HARDWARESCOPE_VERSION_MINOR,
-            HARDWARESCOPE_VERSION_PATCH});
+        auto check = CheckStableUpdate(
+            SemanticVersion{
+                HARDWARESCOPE_VERSION_MAJOR,
+                HARDWARESCOPE_VERSION_MINOR,
+                HARDWARESCOPE_VERSION_PATCH},
+            !work->automatic);
         completion.system_error = check.system_error;
         if (check.status == UpdateCheckStatus::current) {
             completion.status = UpdateCompletionStatus::current;

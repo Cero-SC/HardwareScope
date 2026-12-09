@@ -1,10 +1,12 @@
 #include "hardwarescope/app_settings.hpp"
 #include "hardwarescope/diagnostics_report.hpp"
 #include "hardwarescope/intel_cpu_provider.hpp"
+#include "hardwarescope/nct6687_provider.hpp"
 #include "hardwarescope/osd_model.hpp"
 #include "hardwarescope/privileged_sensor_collector.hpp"
 #include "hardwarescope/sensor_snapshot.hpp"
 #include "hardwarescope/sensor_view_model.hpp"
+#include "hardwarescope/update_client.hpp"
 
 #include <cmath>
 #include <cstdint>
@@ -213,6 +215,46 @@ void TestDiagnosticsReportExport() {
     std::filesystem::remove(temp_path, ignored);
 }
 
+void TestManualUpdateCacheBusting() {
+    const auto automatic_url = hardwarescope::BuildManifestRequestUrl(false, 12345U);
+    ExpectFeature(automatic_url == L"https://raw.githubusercontent.com/Cero-SC/HardwareScope/main/updates/latest.json",
+        "automatic update check uses canonical manifest URL without query string");
+
+    const auto manual_url = hardwarescope::BuildManifestRequestUrl(true, 1796780000U);
+    ExpectFeature(manual_url == L"https://raw.githubusercontent.com/Cero-SC/HardwareScope/main/updates/latest.json?t=1796780000",
+        "manual update check appends cache-busting timestamp query parameter");
+}
+
+void TestNuvotonSuperIoIdentification() {
+    const auto nct6687 = hardwarescope::IdentifyNuvotonSuperIo(0xD5U, 0x92U);
+    ExpectFeature(nct6687.has_value() && nct6687->ec_register_space
+            && std::wstring{nct6687->name} == L"Nuvoton NCT6687D",
+        "NCT6687D identifies with EC register space");
+
+    const auto nct6799 = hardwarescope::IdentifyNuvotonSuperIo(0xD8U, 0x02U);
+    ExpectFeature(nct6799.has_value() && !nct6799->ec_register_space
+            && std::wstring{nct6799->name} == L"Nuvoton NCT6799D",
+        "NCT6799D identifies with banked register space");
+
+    const auto nct6798 = hardwarescope::IdentifyNuvotonSuperIo(0xD4U, 0x28U);
+    ExpectFeature(nct6798.has_value() && !nct6798->ec_register_space
+            && std::wstring{nct6798->name} == L"Nuvoton NCT6798D",
+        "NCT6798D identifies with banked register space");
+
+    const auto nct6797 = hardwarescope::IdentifyNuvotonSuperIo(0xD4U, 0x51U);
+    ExpectFeature(nct6797.has_value() && !nct6797->ec_register_space
+            && std::wstring{nct6797->name} == L"Nuvoton NCT6797D",
+        "NCT6797D identifies with banked register space");
+
+    const auto nct6796 = hardwarescope::IdentifyNuvotonSuperIo(0xD4U, 0x23U);
+    ExpectFeature(nct6796.has_value() && !nct6796->ec_register_space
+            && std::wstring{nct6796->name} == L"Nuvoton NCT6796D",
+        "NCT6796D identifies with banked register space");
+
+    ExpectFeature(!hardwarescope::IdentifyNuvotonSuperIo(0xFFU, 0xFFU).has_value(),
+        "unknown Super I/O chip ID is rejected");
+}
+
 } // namespace
 
 int RunFeatureTests() {
@@ -220,5 +262,7 @@ int RunFeatureTests() {
     TestIntelCpuDecodingAndSnapshot();
     TestTemperatureThresholdAlerts();
     TestDiagnosticsReportExport();
+    TestManualUpdateCacheBusting();
+    TestNuvotonSuperIoIdentification();
     return feature_failures;
 }

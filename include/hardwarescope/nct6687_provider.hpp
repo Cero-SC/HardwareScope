@@ -9,11 +9,20 @@
 #include <chrono>
 #include <cstddef>
 #include <cstdint>
+#include <optional>
 #include <string>
 #include <string_view>
 
 namespace hardwarescope {
 
+struct NuvotonSuperIoIdentity final {
+    const wchar_t* name{};
+    bool ec_register_space{};
+};
+
+[[nodiscard]] std::optional<NuvotonSuperIoIdentity> IdentifyNuvotonSuperIo(
+    std::uint8_t chip_id,
+    std::uint8_t revision) noexcept;
 [[nodiscard]] bool IsNct6687DrBoardIdentity(std::wstring_view manufacturer, std::wstring_view product) noexcept;
 
 class Nct6687Provider final {

@@ -1,6 +1,7 @@
 /.hardwarescope-native-v2-work/
 /out/
 /_CPack_Packages/
+/installer/winget/out/
 /.vs/
 /CMakeUserPresets.json
 *.user

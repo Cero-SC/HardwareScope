@@ -127,6 +127,7 @@ add_hardwarescope_app(HardwareScopeNativeInstrumented 1)
 add_executable(HardwareScopeNativeTests
     tests/core_tests.cpp
     tests/feature_tests.cpp
+    tests/frame_telemetry_tests.cpp
 )
 target_link_libraries(HardwareScopeNativeTests PRIVATE hardwarescope_core)
 

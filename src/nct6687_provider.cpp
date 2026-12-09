@@ -75,6 +75,27 @@ void AppendSensor(
 
 } // namespace
 
+std::optional<NuvotonSuperIoIdentity> IdentifyNuvotonSuperIo(
+    const std::uint8_t chip_id,
+    const std::uint8_t revision) noexcept {
+    if (chip_id == kExpectedChipId && revision == kExpectedRevision) {
+        return NuvotonSuperIoIdentity{L"Nuvoton NCT6687D", true};
+    }
+    if (chip_id == 0xD8U && revision == 0x02U) {
+        return NuvotonSuperIoIdentity{L"Nuvoton NCT6799D", false};
+    }
+    if (chip_id == 0xD4U && (revision == 0x28U || revision == 0x29U || revision == 0x2AU || revision == 0x2BU)) {
+        return NuvotonSuperIoIdentity{L"Nuvoton NCT6798D", false};
+    }
+    if (chip_id == 0xD4U && revision == 0x51U) {
+        return NuvotonSuperIoIdentity{L"Nuvoton NCT6797D", false};
+    }
+    if (chip_id == 0xD4U && revision == 0x23U) {
+        return NuvotonSuperIoIdentity{L"Nuvoton NCT6796D", false};
+    }
+    return std::nullopt;
+}
+
 bool IsNct6687DrBoardIdentity(const std::wstring_view manufacturer, const std::wstring_view product) noexcept {
     const auto is_msi = ContainsInsensitive(manufacturer, L"Micro-Star") || ContainsInsensitive(manufacturer, L"MSI");
     return is_msi && (ContainsInsensitive(product, L"B840")
@@ -166,9 +187,10 @@ bool Nct6687Provider::Initialize(const HINSTANCE resources) noexcept {
         const auto revision_read = ReadConfigByte(kChipRevisionRegister, revision);
         detected_chip_ids_[static_cast<std::size_t>(slot)] = chip_id;
         detected_revisions_[static_cast<std::size_t>(slot)] = revision;
-        const auto is_nct6687 = chip_id == kExpectedChipId && revision == kExpectedRevision;
-        const auto is_nct6799 = chip_id == 0xD8U && revision == 0x02U;
-        if (!chip_read || !revision_read || (!is_nct6687 && !is_nct6799)) {
+        const auto identity = (chip_read && revision_read)
+            ? IdentifyNuvotonSuperIo(chip_id, revision)
+            : std::nullopt;
+        if (!identity.has_value()) {
             static_cast<void>(WritePort(config_port, 0xAAU));
             continue;
         }
@@ -185,12 +207,10 @@ bool Nct6687Provider::Initialize(const HINSTANCE resources) noexcept {
         static_cast<void>(WritePort(config_port, 0xAAU));
         if (!address_read || !verify_read || address != verify || address < 0x100U || (address & 0xF007U) != 0U) continue;
         base_port_ = address;
-        ec_register_space_ = is_nct6687;
-        nct6687_dr_layout_ = is_nct6687 && IsNct6687DrBoardIdentity(
+        ec_register_space_ = identity->ec_register_space;
+        nct6687_dr_layout_ = ec_register_space_ && IsNct6687DrBoardIdentity(
             ReadBiosString(L"BaseBoardManufacturer"), ReadBiosString(L"BaseBoardProduct"));
-        chip_name_ = is_nct6687
-            ? (nct6687_dr_layout_ ? L"Nuvoton NCT6687D-R" : L"Nuvoton NCT6687D")
-            : L"Nuvoton NCT6799D";
+        chip_name_ = nct6687_dr_layout_ ? L"Nuvoton NCT6687D-R" : identity->name;
         available_ = true;
     }
     ReleaseMutex();
