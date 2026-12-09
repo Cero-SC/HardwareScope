@@ -75,7 +75,7 @@ jobs:
           'PASS: previous install restored and service restarts' | Tee-Object (Join-Path $root 'result.txt') -Append
       - name: Preserve recovery evidence
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: installer-failure-evidence
           path: |

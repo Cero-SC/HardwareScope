@@ -64,7 +64,7 @@ jobs:
           ./tests/clean_install_validation.ps1 -InstallerPath $candidate -PreviousInstallerPath $baseline -ProductionUiProbePath './out/qualification-probe/Release/HardwareScopeNativeUiSmokeTests.exe' -UpdateRelaunchFixturePath './out/qualification-probe/Release/HardwareScopeNativeUpdateRelaunchFixture.exe'
       - name: Retain qualification logs
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: historical-upgrade-evidence
           path: ${{ runner.temp }}/HardwareScope-*.log
