@@ -25,7 +25,7 @@ antivirus, proxy, or network failures.
 
 ## Release process
 
-1. Update the version in `CMakeLists.txt` and add `RELEASE_NOTES_<version>.md`.
+1. Update the version in `CMakeLists.txt` and add `docs/release-notes/RELEASE_NOTES_<version>.md`.
 2. Merge the tested changes into `main`.
 3. Create and push the matching tag, for example `v2.0.0`.
 4. The **Build and publish release** workflow builds and tests the Windows x64

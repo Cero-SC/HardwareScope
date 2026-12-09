@@ -35,7 +35,7 @@ jobs:
           if ($Matches.project -ne $version) {
             throw "Tag $version does not match CMake version $($Matches.project)."
           }
-          $notes = "RELEASE_NOTES_$version.md"
+          $notes = "docs/release-notes/RELEASE_NOTES_$version.md"
           if (-not (Test-Path -LiteralPath $notes)) {
             throw "Missing $notes"
           }
