@@ -1422,10 +1422,14 @@ void TestUpdateManifestAndVerification() {
     Expect(!hardwarescope::ParseUpdateManifest(std::string(65537, ' ')), "manifest input cap is enforced");
     Expect(hardwarescope::ParseSemanticVersion("v2.1.0") > hardwarescope::ParseSemanticVersion("2.0.9"), "semantic version comparison is numeric");
     Expect(!hardwarescope::ParseUpdateManifest(std::string{valid_manifest}.replace(valid_manifest.find("stable"), 6U, "beta  ")), "non-stable updater channels are rejected");
-    Expect(hardwarescope::IsTrustedInstallerUrl(L"https://github.com/Aydren1/HardwareScope/releases/download/v2.0.4/HardwareScope-Setup-2.0.4-x64.exe"),
+    Expect(!hardwarescope::ParseUpdateManifest(replace("v2.0.1/", "v2.0.2/")), "reject a different release tag");
+    Expect(!hardwarescope::ParseUpdateManifest(replace("2.0.1-x64.exe", "2.0.2-x64.exe")), "reject a different installer version");
+    Expect(!hardwarescope::ParseUpdateManifest(replace("x64.exe", "x64.exe?other=.exe")), "reject query suffix");
+    Expect(!hardwarescope::ParseUpdateManifest(replace("HardwareScope-Setup-", "other/HardwareScope-Setup-")), "reject subpaths");
+    Expect(hardwarescope::IsTrustedInstallerUrl(L"https://github.com/Aydren1/HardwareScope/releases/download/v2.0.4/HardwareScope-Setup-2.0.4-x64.exe", {2,0,4}),
         "updater accepts the pre-rename release path during the compatibility migration");
-    Expect(!hardwarescope::IsTrustedInstallerUrl(L"https://example.com/HardwareScope.exe"), "updater rejects installers outside the official GitHub release path");
-    Expect(!hardwarescope::IsTrustedInstallerUrl(L"https://github.com/Cero-SC/HardwareScope-malware/releases/download/v2.0.4/HardwareScope.exe"),
+    Expect(!hardwarescope::IsTrustedInstallerUrl(L"https://example.com/HardwareScope.exe", {2,0,4}), "updater rejects installers outside the official GitHub release path");
+    Expect(!hardwarescope::IsTrustedInstallerUrl(L"https://github.com/Cero-SC/HardwareScope-malware/releases/download/v2.0.4/HardwareScope.exe", {2,0,4}),
         "updater rejects lookalike repository paths");
 
     const auto path = std::filesystem::temp_directory_path() / (L"HardwareScopeNativeHash-" + std::to_wstring(GetCurrentProcessId()) + L".bin");

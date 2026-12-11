@@ -4,12 +4,9 @@ on:
   workflow_dispatch:
   release:
     types: [published]
-  workflow_run:
-    workflows: ["Build and publish release"]
-    types: [completed]
-
 permissions:
   contents: write
+  actions: write
 
 concurrency:
   group: hardwarescope-update-manifest
@@ -20,8 +17,7 @@ jobs:
     if: >-
       ${{
         github.event_name == 'workflow_dispatch' ||
-        (github.event_name == 'release' && !github.event.release.draft && !github.event.release.prerelease) ||
-        (github.event_name == 'workflow_run' && github.event.workflow_run.conclusion == 'success')
+        (github.event_name == 'release' && !github.event.release.draft && !github.event.release.prerelease)
       }}
     runs-on: ubuntu-latest
     outputs:
@@ -85,6 +81,9 @@ jobs:
           ACTUAL_HASH="$(sha256sum "release-assets/$INSTALLER" | awk '{ print toupper($1) }')"
           test -n "$EXPECTED_HASH"
           test "$ACTUAL_HASH" = "$EXPECTED_HASH"
+          RECORD="docs/qualification/$VERSION.json"
+          test "$(jq -r .installerSha256 "$RECORD" | tr a-f A-F)" = "$ACTUAL_HASH"
+          test "$(jq -r .sourceCommit "$RECORD")" = "$(gh api "repos/$GITHUB_REPOSITORY/commits/$TAG" --jq .sha)"
 
           SIZE="$(stat -c%s "release-assets/$INSTALLER")"
           INSTALLER_URL="https://github.com/${UPDATE_DOWNLOAD_REPOSITORY}/releases/download/${TAG}/${INSTALLER}"
@@ -104,7 +103,13 @@ jobs:
             "  \"releaseNotes\": \"https://github.com/${GITHUB_REPOSITORY}/releases/tag/${TAG}\"" \
             '}' > updates/latest.json
 
+          sed -i -E "s@/releases/download/v[0-9.]+/HardwareScope-Setup-[0-9.]+-x64.exe@/releases/download/$TAG/$INSTALLER@g" README.md
+          grep -Fq "/releases/download/$TAG/$INSTALLER" README.md
+
       - name: Commit verified manifest
+        env:
+          GH_TOKEN: ${{ github.token }}
+        timeout-minutes: 20
         if: steps.release.outputs.promote == 'true'
         run: |
           set -euo pipefail
@@ -114,8 +119,21 @@ jobs:
           fi
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git add updates/latest.json
+          git add updates/latest.json README.md
           git commit -m "Publish verified update manifest for ${{ steps.release.outputs.tag }}"
+          # The bot must meet the same required check as contributors.
+          BRANCH="codex/feed-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
+          SHA="$(git rev-parse HEAD)"
+          git push origin "HEAD:refs/heads/$BRANCH"
+          trap 'git push origin --delete "$BRANCH" || true' EXIT
+          gh workflow run ci.yml --ref "$BRANCH"
+          for attempt in {1..30}; do
+            RUN="$(gh run list --workflow ci.yml --event workflow_dispatch --branch "$BRANCH" --commit "$SHA" --json databaseId --jq '.[0].databaseId // empty')"
+            [[ -n "$RUN" ]] && break
+            sleep 5
+          done
+          test -n "$RUN"
+          gh run watch "$RUN" --exit-status --interval 15
           git push origin HEAD:main
 
   verify-public-client:

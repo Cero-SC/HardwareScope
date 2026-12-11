@@ -6,7 +6,8 @@ on:
       - "v[0-9]+.[0-9]+.[0-9]+"
 
 permissions:
-  contents: write
+  contents: read
+  actions: read
 
 concurrency:
   group: hardwarescope-release-${{ github.ref }}
@@ -116,11 +117,17 @@ jobs:
             $lines,
             [Text.UTF8Encoding]::new($false))
 
-      - name: Download pinned previous public installer
+      - name: Verify the previous stable installer from the tagged update feed
         shell: pwsh
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
         run: |
-          Invoke-WebRequest 'https://github.com/Cero-SC/HardwareScope/releases/download/v2.0.12/HardwareScope-Setup-2.0.12-x64.exe' -OutFile out/previous-installer.exe
-          if ((Get-FileHash out/previous-installer.exe).Hash -ne 'A3B3C0E13C84C35590C69C9416E5D7A3171AA5BE07A4E7C8F235A3FEF0FDD5C9') { throw 'Previous installer checksum mismatch.' }
+          $stable = Get-Content updates/latest.json -Raw | ConvertFrom-Json
+          if ($stable.version -notmatch '^\d+\.\d+\.\d+$' -or [version]$stable.version -ge [version]$env:VERSION) { throw 'Version must advance beyond stable.' }
+          $v = $stable.version
+          Invoke-WebRequest "https://github.com/Cero-SC/HardwareScope/releases/download/v$v/HardwareScope-Setup-$v-x64.exe" -OutFile out/previous-installer.exe
+          if ((Get-FileHash out/previous-installer.exe).Hash -ine $stable.sha256 -or (Get-Item out/previous-installer.exe).Length -ne $stable.size) { throw 'Stable installer mismatch.' }
+          Write-Output "Testing upgrade from $v to $env:VERSION"
 
       - name: Verify previous updater installs candidate, preserves settings, and relaunches
         shell: pwsh
@@ -144,17 +151,14 @@ jobs:
           path: ${{ runner.temp }}/HardwareScope-*.log
           if-no-files-found: ignore
 
-      - name: Publish GitHub release
-        uses: softprops/action-gh-release@v3
-        with:
-          name: HardwareScope ${{ steps.version.outputs.version }}
-          body_path: ${{ steps.version.outputs.notes }}
-          # Build candidates without advertising unqualified bytes to updaters.
-          # Promote the same draft assets only after RELEASING.md qualification.
-          draft: true
-          make_latest: false
-          fail_on_unmatched_files: true
-          files: |
-            out/packages/HardwareScope-Setup-${{ steps.version.outputs.version }}-x64.exe
-            out/packages/HardwareScope-${{ steps.version.outputs.version }}-x64.zip
-            out/packages/SHA256SUMS.txt
+  historical:
+    needs: build-test-release
+    uses: ./.github/workflows/qualify-historical-upgrade.yml
+    with:
+      candidate_tag: ${{ github.ref_name }}
+
+  recovery:
+    needs: build-test-release
+    uses: ./.github/workflows/qualify-installer-recovery.yml
+    with:
+      candidate_tag: ${{ github.ref_name }}

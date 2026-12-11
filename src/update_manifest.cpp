@@ -39,15 +39,21 @@ std::optional<SemanticVersion> ParseSemanticVersion(std::string_view text) noexc
     return version;
 }
 
-bool IsTrustedInstallerUrl(const std::wstring_view url) noexcept {
+bool IsTrustedInstallerUrl(const std::wstring_view url, const SemanticVersion& version) noexcept {
     constexpr std::wstring_view current_prefix = L"https://github.com/Cero-SC/HardwareScope/releases/download/";
     // HardwareScope 2.0.4 and earlier only trust this exact pre-rename path.
     // Keep accepting it so the public manifest can bridge those installations
     // to versions that know the current repository owner.
     constexpr std::wstring_view legacy_prefix = L"https://github.com/Aydren1/HardwareScope/releases/download/";
-    const bool trusted_repository = url.starts_with(current_prefix) || url.starts_with(legacy_prefix);
-    if (!trusted_repository || url.find(L"..") != std::wstring_view::npos) return false;
-    return url.ends_with(L".exe");
+    try {
+        const auto number = std::to_wstring(version.major) + L"." + std::to_wstring(version.minor)
+            + L"." + std::to_wstring(version.patch);
+        const auto path = L"v" + number + L"/HardwareScope-Setup-" + number + L"-x64.exe";
+        return (url.starts_with(current_prefix) && url.substr(current_prefix.size()) == path)
+            || (url.starts_with(legacy_prefix) && url.substr(legacy_prefix.size()) == path);
+    } catch (...) {
+        return false;
+    }
 }
 
 std::optional<UpdateManifest> ParseUpdateManifest(const std::string_view json) noexcept {
@@ -83,7 +89,7 @@ std::optional<UpdateManifest> ParseUpdateManifest(const std::string_view json) n
         if (!version || size == 0U || size > 512ULL * 1024ULL * 1024ULL || sha256.size() != 64U) return std::nullopt;
         if (!std::all_of(sha256.begin(), sha256.end(), [](const char character) { return std::isxdigit(static_cast<unsigned char>(character)) != 0; })) return std::nullopt;
         auto url = WidenAscii(installer);
-        if (!IsTrustedInstallerUrl(url)) return std::nullopt;
+        if (!IsTrustedInstallerUrl(url, *version)) return std::nullopt;
         std::string normalized_hash{sha256};
         std::transform(normalized_hash.begin(), normalized_hash.end(), normalized_hash.begin(), [](const char character) { return static_cast<char>(std::toupper(static_cast<unsigned char>(character))); });
         return UpdateManifest{*version, std::move(url), std::move(normalized_hash), size};
