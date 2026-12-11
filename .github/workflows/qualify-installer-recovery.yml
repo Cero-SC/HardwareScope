@@ -4,7 +4,11 @@ on:
     inputs:
       candidate_tag:
         required: true
-        default: v2.0.17
+  workflow_call:
+    inputs:
+      candidate_tag:
+        required: true
+        type: string
 permissions:
   contents: read
   actions: read
@@ -27,11 +31,15 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw 'Baseline download failed' }
           if ($env:CANDIDATE_TAG -notmatch '^v(?<version>[0-9]+\.[0-9]+\.[0-9]+)$') { throw 'Invalid tag.' }
           $version = $Matches.version
-          $commit = gh api "repos/$env:GITHUB_REPOSITORY/commits/$env:CANDIDATE_TAG" --jq .sha
-          if ($LASTEXITCODE -ne 0) { throw 'Cannot resolve candidate.' }
-          $runs = @(gh run list --repo $env:GITHUB_REPOSITORY --workflow release.yml --commit $commit --status success --limit 1 --json databaseId | ConvertFrom-Json)
-          if ($runs.Count -ne 1) { throw 'No successful tagged build.' }
-          gh run download $runs[0].databaseId --repo $env:GITHUB_REPOSITORY --name "HardwareScope-$version-x64" --dir $root
+          $runId = $env:GITHUB_RUN_ID
+          if ($env:GITHUB_EVENT_NAME -ne 'push') {
+            $commit = gh api "repos/$env:GITHUB_REPOSITORY/commits/$env:CANDIDATE_TAG" --jq .sha
+            if ($LASTEXITCODE -ne 0) { throw 'Cannot resolve candidate.' }
+            $runs = @(gh run list --repo $env:GITHUB_REPOSITORY --workflow release.yml --commit $commit --status success --limit 1 --json databaseId | ConvertFrom-Json)
+            if ($runs.Count -ne 1) { throw 'No successful tagged build.' }
+            $runId = $runs[0].databaseId
+          }
+          gh run download $runId --repo $env:GITHUB_REPOSITORY --name "HardwareScope-$version-x64" --dir $root
           if ($LASTEXITCODE -ne 0) { throw 'Candidate download failed' }
           $baseline = Join-Path $root 'HardwareScope-Setup-2.0.12-x64.exe'
           $candidateName = "HardwareScope-Setup-$version-x64.exe"

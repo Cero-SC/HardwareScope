@@ -14,48 +14,38 @@ and its Windows production-client download check both succeed. If automation
 publishes a release without triggering its release event, manually run that
 workflow; it can safely retry without rewriting an older or equal manifest.
 
-Every main push checks the currently advertised public installer using the same
-manifest parser, Windows download code, size check, and SHA-256 validation as the
-app. Candidate release builds additionally stage the updater from the pinned
-2.0.12 public installer and use it to install the new package, verify all three
-installed binary versions, preserve settings, and prove relaunch with a fixture.
-The production UI probe separately checks the real application. This is a
-disposable-runner integration check, not a guarantee against every PC's UAC,
-antivirus, proxy, or network failures.
-
 ## Release process
 
-1. Update the version in `CMakeLists.txt` and add `docs/release-notes/RELEASE_NOTES_<version>.md`.
-2. Merge the tested changes into `main`.
-3. Create and push the matching tag, for example `v2.0.0`.
-4. The **Build and publish release** workflow builds and tests the Windows x64
-   application, installer, portable ZIP, and checksums.
-5. The workflow uploads those files to a **draft candidate**, not an advertised
-   stable release. Download and qualify those exact bytes. Do not rebuild between
-   qualification and promotion.
-6. Record the candidate source commit, installer SHA-256, machine/Windows/driver
-   details and evidence for deterministic tests, production UI, a real older-version
-   upgrade, installer failure recovery, FPS, reference hardware, and a five-minute
-   resource check. Run `tests/validate_release_evidence.ps1` against that record
-   and installer. Review the referenced evidence; the validator checks the record,
-   not the truth of a manually entered result. Only then may the maintainer promote
-   the same draft assets to a public stable release. Keep the portable ZIP and its
-   checksums in the same reviewed candidate.
-7. The **Publish verified update manifest** workflow downloads the public
-   installer, verifies its name, size, URL, and SHA-256 checksum, then commits
-   the new `updates/latest.json` to `main`.
+1. Merge changes through Windows CI. Set a higher CMake version and add
+   `docs/release-notes/RELEASE_NOTES_<version>.md`. Lead with visible changes,
+   update instructions and limitations. Put implementation details last.
+2. Push the matching vX.Y.Z tag from main. **Build and publish release** now
+   produces a candidate artifact only. It tests the updater from the tagged
+   stable feed, then runs the pinned 2.0.12 upgrade, production UI and failure
+   recovery jobs automatically on separate Windows runners.
+3. Download the successful run's HardwareScope-X.Y.Z-x64 artifact. Qualify
+   those exact bytes. Record version, sourceCommit, installerSha256,
+   portableSha256, machine, windowsVersion and the tests required by
+   [the validator](tests/validate_release_evidence.ps1) in
+   `docs/qualification/X.Y.Z.json`. Include links to the runs, FPS fixture,
+   reference comparison and at least 300 seconds of resource measurements.
+   Redact personal paths and machine identifiers. Merge this reviewed record
+   into main. The validator checks the record and hashes, not the truth of
+   manually recorded results.
+4. Run **Promote qualified HardwareScope release** on main with that run ID.
+   Use the optional reference waiver only for an explicitly authorized skip
+   documented as skipped. Promotion checks the tagged commit, job results,
+   evidence and package hashes before publishing. Never publish by hand or
+   reuse a version. Repository administrators can still publish outside Actions.
+5. The promotion workflow dispatches **Publish verified update manifest**.
+   It checks the public installer against the release record, updates the
+   README link and feed together, dispatches Windows CI on that exact commit,
+   then fast-forwards main and tests the public download with the Windows client.
+   If main advances concurrently, rerun the feed workflow from main.
+   Never force-push a feed update.
 
-Promotion is a maintainer gate, not a claim that GitHub branch protection is
-already configured. An explicit user-requested hardware-reference skip must be
-recorded as `skipped`, with the reason, and passed separately using
-`-HardwareReferenceWaiver`; it must never be recorded as a successful comparison.
-Installer failure evidence must state its scenario: the invalid-runtime test
-verifies rejection before replacement, not rollback after arbitrary power loss.
-
-Required reviews/status checks and release permissions must be configured by the
-repository owner before broad distribution. An older or duplicate release event
-cannot regress or rewrite the stable manifest. A failed push caused by concurrent
-main changes must be rerun against fresh main.
+The recovery scenario verifies rejection before replacement when a prerequisite
+fails. It does not simulate arbitrary power loss.
 
 `clean_install_validation.ps1` without `-PreviousInstallerPath` verifies clean
 installation and same-version reinstall only. Supply a strictly older native

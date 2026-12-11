@@ -1,0 +1,39 @@
+name: Bug report
+description: Report incorrect readings, overlay issues, crashes or update problems.
+body:
+  - type: markdown
+    attributes:
+      value: For security issues use [private reporting](https://github.com/Cero-SC/HardwareScope/security/advisories/new). Remove serial numbers, usernames and personal file paths from attachments.
+  - type: input
+    id: version
+    attributes:
+      label: HardwareScope version and installation type
+      placeholder: 2.0.20 installer or portable ZIP
+    validations:
+      required: true
+  - type: input
+    id: windows
+    attributes:
+      label: Windows version and build
+      description: Press Win+R and enter winver.
+    validations:
+      required: true
+  - type: textarea
+    id: hardware
+    attributes:
+      label: Relevant hardware and drivers
+      description: CPU, GPU, motherboard, drive or game, as applicable.
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      description: Include relevant settings and how often it happens.
+    validations:
+      required: true
+  - type: textarea
+    id: result
+    attributes:
+      label: Expected and actual result
+      description: Include any error message or affected sensor name and values.
+    validations:
+      required: true

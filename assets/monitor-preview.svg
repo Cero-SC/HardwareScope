@@ -1,0 +1,13 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="960" height="276" viewBox="0 0 960 276">
+<rect width="960" height="276" rx="16" fill="#090d12"/>
+<g font-family="Segoe UI,Arial,sans-serif" fill="#eef4fc">
+<rect x="20" y="18" width="920" height="54" rx="9" fill="#000"/>
+<g font-size="20" font-weight="600"><text x="44" y="52" fill="#59e4ce">144 FPS</text><text x="178" y="52">1% low  116</text><text x="372" y="52">CPU  58 °C</text><text x="566" y="52">GPU  65 °C</text><text x="748" y="52">VRAM  74 °C</text></g>
+<path d="M330 32v26 M522 32v26 M711 32v26" stroke="#56606b" stroke-width="2"/>
+<rect x="20" y="88" width="446" height="168" rx="10" fill="#121a23"/><rect x="482" y="88" width="458" height="168" rx="10" fill="#121a23"/>
+<g font-size="18" fill="#59e4ce" font-weight="600"><text x="44" y="121">★  Favorites</text><text x="506" y="121">Frame time</text></g>
+<g font-size="16"><text x="44" y="161">CPU · Tctl/Tdie</text><text x="44" y="197">GPU · Core</text><text x="44" y="233">GPU · Memory junction</text>
+<g text-anchor="end"><text x="438" y="161">58 °C</text><text x="438" y="197">65 °C</text><text x="438" y="233">74 °C</text><text x="914" y="121">6.9 ms</text></g></g>
+<path d="M44 135h394 M506 144h408 M506 178h408 M506 212h408" stroke="#2b3744"/>
+<path d="M506 194l16 -3 15 5 13 -3 14 3 14 -5 10 1 10 -28 7 29 14 -1 16 3 15 -4 18 4 16 -5 19 2 12 -4 6 -37 7 42 14 -3 14 4 19 -1 9 -6 14 8 15 -2 14 -1 17 3 14 -6 11 3 14 -2 15 3 11 -4 15 4 15 -1" stroke="#59e4ce" stroke-width="2.5" fill="none"/>
+<g fill="#a4b6c9" font-size="14"><text x="506" y="237">60 seconds ago</text><text x="914" y="237" text-anchor="end">Now</text></g></g></svg>

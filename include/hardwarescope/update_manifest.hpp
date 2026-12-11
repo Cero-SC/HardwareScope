@@ -25,6 +25,6 @@ struct UpdateManifest final {
 
 [[nodiscard]] std::optional<SemanticVersion> ParseSemanticVersion(std::string_view text) noexcept;
 [[nodiscard]] std::optional<UpdateManifest> ParseUpdateManifest(std::string_view json) noexcept;
-[[nodiscard]] bool IsTrustedInstallerUrl(std::wstring_view url) noexcept;
+[[nodiscard]] bool IsTrustedInstallerUrl(std::wstring_view url, const SemanticVersion& version) noexcept;
 
 } // namespace hardwarescope

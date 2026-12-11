@@ -7,36 +7,38 @@
 [![Windows CI](https://github.com/Cero-SC/HardwareScope/actions/workflows/ci.yml/badge.svg)](https://github.com/Cero-SC/HardwareScope/actions/workflows/ci.yml)
 [![Latest release](https://img.shields.io/github/v/release/Cero-SC/HardwareScope)](https://github.com/Cero-SC/HardwareScope/releases/latest)
 
-HardwareScope is a lightweight, read-only Windows hardware monitor written in
-C++23 with Win32, Direct2D, and DirectWrite. It provides live hardware sensors,
-a configurable on-screen display, and game-only FPS monitoring without a web
-runtime or managed UI framework.
+Watch CPU and GPU temperatures, frame times, and 1% lows while you play.
+Choose which sensors appear on screen, move FPS to its own corner, or keep
+HardwareScope in the tray and open a graph when you need it.
 
-## Download
+[![Download HardwareScope for Windows x64](https://img.shields.io/badge/Download_for_Windows-x64-22c7bd?style=for-the-badge&logo=windows)](https://github.com/Cero-SC/HardwareScope/releases/download/v2.0.20/HardwareScope-Setup-2.0.20-x64.exe)
 
-Open the [latest release](https://github.com/Cero-SC/HardwareScope/releases/latest)
-and download `HardwareScope-Setup-<version>-x64.exe` under **Assets**.
+[Release notes, portable ZIP and checksums](https://github.com/Cero-SC/HardwareScope/releases/latest) · [Hardware support](docs/SUPPORT_MATRIX.md) · [Report a bug](https://github.com/Cero-SC/HardwareScope/issues/new/choose) · [Roadmap](ROADMAP.md)
 
-HardwareScope is currently unsigned. Windows may show an **Unknown publisher**
-or SmartScreen warning. Every release includes `SHA256SUMS.txt` so the installer
-can be verified before it is opened.
+**Windows 10 or 11, x64.** Setup needs administrator approval for the sensor
+service and bundled PawnIO prerequisite. The installer is unsigned, so Windows
+may show an unknown-publisher warning. See [signing policy](CODE_SIGNING_POLICY.md)
+and [privacy](PRIVACY.md).
 
-## Code signing policy
+Already installed? Open **Settings → Check for updates**. Choose **Update now**
+or set a reminder. Your preferences carry over.
 
-HardwareScope is preparing to use sponsored open-source signing. Free code
-signing provided by [SignPath.io](https://signpath.io/), certificate by
-[SignPath Foundation](https://signpath.org/). Until Windows shows a valid
-SignPath Foundation signature for a release, that release remains unsigned.
+![Illustrated preview of a horizontal overlay, Favorites and frame-time history with example readings](assets/monitor-preview.svg)
 
-See the complete [code signing policy](CODE_SIGNING_POLICY.md), including team
-roles and release controls, and the [privacy policy](PRIVACY.md).
+*Illustration with sample readings. Available sensors depend on your hardware.*
+
+## First run
+
+1. Choose recommended monitoring or pick your own sensors during setup.
+2. Star a sensor to keep it in **Favorites**. Check **OSD** to show it in the overlay.
+3. Start a supported game to see FPS. Allow time for 1% lows to collect frames.
 
 ## Highlights
 
 - CPU, GPU, storage, memory, motherboard, fan, power, voltage, usage, and clock
   telemetry when supported by the installed hardware
 - Searchable sensor table organized into collapsible sections
-- Dark and light themes with configurable accent/text colors
+- Dark, Midnight and light themes with configurable accent/text colors
 - Compact OSD with corner placement, vertical or horizontal layout, spacing,
   opacity, and scaling controls
 - A simple Favorites view with one-click stars and automatic CPU/GPU temperature defaults
@@ -99,6 +101,8 @@ manual prerequisite installation and elevation for direct privileged sensors;
 the full installer is recommended for service-backed monitoring and FPS.
 
 ## Build from source
+
+HardwareScope uses C++23, Win32, Direct2D and DirectWrite.
 
 Prerequisites:
 

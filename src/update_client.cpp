@@ -135,7 +135,7 @@ UpdateCheckResult CheckStableUpdate(const SemanticVersion& installed_version, co
 }
 
 std::optional<std::filesystem::path> DownloadVerifiedInstaller(const UpdateManifest& manifest) noexcept {
-    if (!IsTrustedInstallerUrl(manifest.installer_url)) return std::nullopt;
+    if (!IsTrustedInstallerUrl(manifest.installer_url, manifest.version)) return std::nullopt;
     try {
         const auto directory = UpdateDirectory();
         if (!directory) return std::nullopt;
