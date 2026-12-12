@@ -1,0 +1,46 @@
+{
+  "version": "2.0.21",
+  "sourceCommit": "e9fbc779670f30388d05a865e037a512017482f3",
+  "installerSha256": "c5d41e622aa3f4d54098a423f105b7676a62a718ff1b9a8439788f44e1b7a3e6",
+  "portableSha256": "3fc04ac238b65a60cb0cc9cff919509b7326998dbcdc84d45f01bc56303b1cb8",
+  "machine": "GitHub-hosted Windows runners and local Windows desktop",
+  "windowsVersion": "Local Windows 11 25H2 build 26200.9168. Hosted images recorded in the linked jobs.",
+  "tests": [
+    {
+      "name": "deterministic",
+      "status": "passed",
+      "evidence": "https://github.com/Cero-SC/HardwareScope/actions/runs/48928859065/job/150485897396 Deterministic tests passed. The 2.0.20 updater installed the candidate and preserved settings. The local upgrade also preserved the settings file and matched all four packaged executables."
+    },
+    {
+      "name": "production-ui",
+      "status": "passed",
+      "evidence": "https://github.com/Cero-SC/HardwareScope/actions/runs/48928859065/job/150486811446 External UI probe exercised the installed main and settings windows."
+    },
+    {
+      "name": "historical-upgrade",
+      "status": "passed",
+      "evidence": "https://github.com/Cero-SC/HardwareScope/actions/runs/48928859065/job/150486811446 Verified the 2.0.12 updater against this installer, including settings and relaunch."
+    },
+    {
+      "name": "installer-recovery",
+      "status": "passed",
+      "evidence": "https://github.com/Cero-SC/HardwareScope/actions/runs/48928859065/job/150486811452 Failed prerequisite rejected before replacement. Previous installation preserved."
+    },
+    {
+      "name": "fps-fixture",
+      "status": "passed",
+      "evidence": "The hidden control produced no FPS. Two visible D3D11 runs matched the fixture PID, each with 23 fresh statistics publications. The passive probe received 6700 and 6506 fresh frame intervals with zero transport loss and final ages of 31 and 49 ms. PresentMon exited after the fixture closed. This tests transport only."
+    },
+    {
+      "name": "hardware-reference",
+      "status": "skipped",
+      "evidence": "Owner requested skipping the HWMonitor comparison. Sensor accuracy was not independently evaluated."
+    },
+    {
+      "name": "resource-soak",
+      "status": "passed",
+      "durationSeconds": 301.09,
+      "evidence": "61 samples each on a 32-logical-processor desktop. App and service retained their PIDs and responded throughout. Combined average total CPU 0.0728%, private bytes up 1327104. Final minute handles ranged from 417 to 421 for the app and 187 to 188 for the service. PresentMon separately averaged 0.565% and 0.409% over two five-second capture samples. Short desktop and fixture check only."
+    }
+  ]
+}
