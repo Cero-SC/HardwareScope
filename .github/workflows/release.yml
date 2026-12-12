@@ -56,6 +56,7 @@ jobs:
             'HardwareScopeNative',
             'HardwareScopeNativeSensorService',
             'HardwareScopeNativeTests',
+            'HardwareScopeNativeUiSmokeTests',
             'HardwareScopeNativeUpdaterRecoveryTests'
           )
           foreach ($target in $targets) {
@@ -131,7 +132,12 @@ jobs:
 
       - name: Verify previous updater installs candidate, preserves settings, and relaunches
         shell: pwsh
-        run: ./tests/clean_install_validation.ps1 -InstallerPath 'out/packages/HardwareScope-Setup-${{ steps.version.outputs.version }}-x64.exe' -PreviousInstallerPath out/previous-installer.exe -UpdateRelaunchFixturePath out/build/x64-release/Release/HardwareScopeNativeUpdateRelaunchFixture.exe
+        run: >-
+          ./tests/clean_install_validation.ps1
+          -InstallerPath 'out/packages/HardwareScope-Setup-${{ steps.version.outputs.version }}-x64.exe'
+          -PreviousInstallerPath out/previous-installer.exe
+          -UpdateRelaunchFixturePath out/build/x64-release/Release/HardwareScopeNativeUpdateRelaunchFixture.exe
+          -ProductionUiProbePath out/build/x64-release/Release/HardwareScopeNativeUiSmokeTests.exe
 
       - name: Upload release build artifact
         uses: actions/upload-artifact@v7
