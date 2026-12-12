@@ -11,7 +11,7 @@ Watch CPU and GPU temperatures, frame times, and 1% lows while you play.
 Choose which sensors appear on screen, move FPS to its own corner, or keep
 HardwareScope in the tray and open a graph when you need it.
 
-[![Download HardwareScope for Windows x64](https://img.shields.io/badge/Download_for_Windows-x64-22c7bd?style=for-the-badge&logo=windows)](https://github.com/Cero-SC/HardwareScope/releases/download/v2.0.20/HardwareScope-Setup-2.0.20-x64.exe)
+[![Download HardwareScope for Windows x64](https://img.shields.io/badge/Download_for_Windows-x64-22c7bd?style=for-the-badge&logo=windows)](https://github.com/Cero-SC/HardwareScope/releases/download/v2.0.21/HardwareScope-Setup-2.0.21-x64.exe)
 
 [Release notes, portable ZIP and checksums](https://github.com/Cero-SC/HardwareScope/releases/latest) · [Hardware support](docs/SUPPORT_MATRIX.md) · [Report a bug](https://github.com/Cero-SC/HardwareScope/issues/new/choose) · [Roadmap](ROADMAP.md)
 
