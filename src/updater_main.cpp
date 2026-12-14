@@ -1,10 +1,12 @@
 #include "hardwarescope/file_verification.hpp"
+#include "hardwarescope/installer_signature.hpp"
 
 #include <windows.h>
 #include <shellapi.h>
 
 #include <cstdint>
 #include <filesystem>
+#include <fstream>
 #include <optional>
 #include <string>
 #include <string_view>
@@ -76,6 +78,20 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
     if (!verified_installer.Open(installer, *size, hash)) return 14;
 
     const auto installer_directory = installer.parent_path();
+    if (!hardwarescope::VerifyInstallerSignature(installer)) {
+        constexpr char error[] = "Update blocked. HardwareScope could not verify the installer signature or publisher. "
+            "An internet connection is required to check certificate revocation. Your existing version will reopen.\n";
+        OutputDebugStringA(error);
+        try {
+            std::ofstream(installer_directory / L"updater.log", std::ios::app) << error;
+        } catch (...) {
+            // Logging is best effort. Always show the error and recover.
+        }
+        MessageBoxW(nullptr, L"Update blocked. HardwareScope could not verify the installer signature or publisher. "
+            L"An internet connection is required to check certificate revocation. Your existing version will reopen.",
+            L"HardwareScope Update", MB_OK | MB_ICONERROR);
+        return 18;
+    }
     SHELLEXECUTEINFOW setup{};
     setup.cbSize = sizeof(setup);
     setup.fMask = SEE_MASK_NOCLOSEPROCESS | SEE_MASK_FLAG_NO_UI;

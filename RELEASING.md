@@ -65,6 +65,26 @@ The current pipeline publishes unsigned releases until HardwareScope has been
 accepted by SignPath Foundation and the repository has been connected to its
 SignPath project. Do not add placeholder IDs or tokens to `release.yml`.
 
+The `option(HARDWARESCOPE_REQUIRE_SIGNED_INSTALLER ...)` line in `CMakeLists.txt`
+sets the default to `OFF`. Keep it off while installers are unsigned, including
+in CI jobs that validate unsigned clean installs and upgrades.
+As in v2.0.21, the updater locks the installer and
+checks its size and SHA-256 before elevation. Check the CMake cache if reusing
+a build directory. With enforcement on, an empty pin blocks all in-app installs.
+
+Once SignPath is live, check that `Get-AuthenticodeSignature` reports `Valid`
+on an approved HardwareScope installer and independently confirm the signer
+with SignPath. Set `kPinnedPublisherSubject` in `src/installer_signature.cpp`
+to the full `(Get-AuthenticodeSignature $installer).SignerCertificate.Subject`
+(reverse X.500 order, exact case and spacing). Verify that this subject is
+unique to HardwareScope. A shared subject would also admit other projects.
+
+After setting `kPinnedPublisherSubject`, add `-DHARDWARESCOPE_REQUIRE_SIGNED_INSTALLER=ON`
+to the `cmake` command in the **Configure x64 Release** step of
+`.github/workflows/release.yml` in the same release that first ships SignPath-signed installers. Verify
+that the release build accepts the signed installer and rejects an unsigned
+copy. Hash the final signed bytes for the manifest.
+
 After acceptance, the release pipeline must submit only GitHub-hosted workflow
 artifacts built from the release tag. Signing requests require manual approval.
 The HardwareScope application, updater, sensor service, and final installer are
