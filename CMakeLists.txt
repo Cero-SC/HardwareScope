@@ -28,6 +28,7 @@ configure_file(resources/HardwareScopeVersion.rc.in HardwareScopeVersion.rc @ONL
 set(HARDWARESCOPE_VERSION_RESOURCE "${CMAKE_CURRENT_BINARY_DIR}/HardwareScopeVersion.rc")
 
 option(HARDWARESCOPE_WARNINGS_AS_ERRORS "Treat compiler warnings as errors" ON)
+option(HARDWARESCOPE_REQUIRE_SIGNED_INSTALLER "Require the pinned Authenticode publisher before elevation" OFF)
 
 if(MSVC)
     # Keep the public installer and portable ZIP self-contained. A clean Windows
@@ -204,6 +205,15 @@ add_executable(HardwareScopeNativeUpdater WIN32
 )
 target_link_libraries(HardwareScopeNativeUpdater PRIVATE hardwarescope_core shell32)
 
+function(configure_installer_signature target enforce)
+    if(enforce)
+        target_compile_definitions(${target} PRIVATE HARDWARESCOPE_REQUIRE_SIGNED_INSTALLER=1)
+        target_sources(${target} PRIVATE src/installer_signature.cpp)
+        target_link_libraries(${target} PRIVATE wintrust crypt32)
+    endif()
+endfunction()
+configure_installer_signature(HardwareScopeNativeUpdater "${HARDWARESCOPE_REQUIRE_SIGNED_INSTALLER}")
+
 add_executable(HardwareScopeNativeUpdateRelaunchFixture WIN32
     tests/update_relaunch_fixture.cpp
 )
@@ -292,6 +302,23 @@ endforeach()
 
 include(CTest)
 if(BUILD_TESTING)
+    foreach(mode IN ITEMS OFF ON)
+        set(signature_test HardwareScopeInstallerSignatureTests${mode})
+        add_executable(${signature_test} tests/installer_signature_tests.cpp)
+        target_include_directories(${signature_test} PRIVATE include)
+        target_compile_features(${signature_test} PRIVATE cxx_std_23)
+        target_compile_options(${signature_test} PRIVATE /W4 $<$<BOOL:${HARDWARESCOPE_WARNINGS_AS_ERRORS}>:/WX>)
+        configure_installer_signature(${signature_test} "${mode}")
+        add_test(NAME HardwareScopeNative.InstallerSignature.${mode} COMMAND ${signature_test} ${mode})
+    endforeach()
+    add_dependencies(HardwareScopeNativeTests HardwareScopeInstallerSignatureTestsOFF HardwareScopeInstallerSignatureTestsON)
+    if(HARDWARESCOPE_REQUIRE_SIGNED_INSTALLER)
+        foreach(scenario IN ITEMS CorrectPin WrongPin Tampered Unsigned Missing EmptyPin)
+            set(test_name HardwareScopeNative.InstallerSignature.ON.${scenario})
+            add_test(NAME ${test_name} COMMAND HardwareScopeInstallerSignatureTestsON ON ${scenario})
+            set_tests_properties(${test_name} PROPERTIES SKIP_RETURN_CODE 77)
+        endforeach()
+    endif()
     add_test(NAME HardwareScopeNative.Core COMMAND HardwareScopeNativeTests)
     add_test(NAME HardwareScopeNative.UpdaterRecovery COMMAND HardwareScopeNativeUpdaterRecoveryTests)
     # Prefer pwsh on hosted runners: launching Windows PowerShell from pwsh can

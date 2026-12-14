@@ -33,6 +33,17 @@ release and is never granted automatically.
 - The upstream PresentMon binary is included under its own license and must not
   be signed as if it were produced by HardwareScope.
 - Published files include SHA-256 checksums.
+- The `option(HARDWARESCOPE_REQUIRE_SIGNED_INSTALLER ...)` line in `CMakeLists.txt`
+  sets the default to `OFF`. CI jobs that validate unsigned installers in clean
+  installs and upgrades must keep it `OFF`. As in v2.0.21, the updater locks the
+  installer and checks its size and SHA-256 against the manifest before elevation.
+- In the first release that ships SignPath-signed installers, set
+  `kPinnedPublisherSubject` in `src/installer_signature.cpp` to the verified publisher
+  subject, then add `-DHARDWARESCOPE_REQUIRE_SIGNED_INSTALLER=ON` to the `cmake`
+  command in the **Configure x64 Release** step of `.github/workflows/release.yml`.
+  The updater then requires Windows Authenticode trust with whole-chain revocation
+  checking and an exact leaf subject match. An empty pin blocks all in-app
+  installs when enforcement is on.
 - The stable update manifest is published only after the public installer has
   been downloaded and independently verified by automation.
 
