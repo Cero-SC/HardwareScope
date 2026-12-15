@@ -1,9 +1,9 @@
 {
-  "version": "2.0.21",
+  "version": "2.0.22",
   "channel": "stable",
-  "published": "2026-12-12",
-  "installer": "https://github.com/Aydren1/HardwareScope/releases/download/v2.0.21/HardwareScope-Setup-2.0.21-x64.exe",
-  "sha256": "C5D41E622AA3F4D54098A423F105B7676A62A718FF1B9A8439788F44E1B7A3E6",
-  "size": 6093143,
-  "releaseNotes": "https://github.com/Cero-SC/HardwareScope/releases/tag/v2.0.21"
+  "published": "2026-12-15",
+  "installer": "https://github.com/Aydren1/HardwareScope/releases/download/v2.0.22/HardwareScope-Setup-2.0.22-x64.exe",
+  "sha256": "89C269B686C135FA8FB7A5AAA7A8FEDB8E9EDEA8DEA34D746B9179CEBC9EA14E",
+  "size": 6094314,
+  "releaseNotes": "https://github.com/Cero-SC/HardwareScope/releases/tag/v2.0.22"
 }
