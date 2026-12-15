@@ -1,0 +1,46 @@
+{
+  "version": "2.0.22",
+  "sourceCommit": "197aaa6c784c1386d8a5861a8466a8f85fb9e9fd",
+  "installerSha256": "89c269b686c135fa8fb7a5aaa7a8fedb8e9edea8dea34d746b9179cebc9ea14e",
+  "portableSha256": "44154aa2ed17f2fb1099a740c1becf5ac646d1abd7d331653791701fa36f5b1a",
+  "machine": "GitHub-hosted Windows runners and a local Windows desktop with 32 logical processors and an NVIDIA GeForce RTX 5090",
+  "windowsVersion": "Local Windows 11 25H2 build 26200.9168. Hosted images are recorded in the linked jobs.",
+  "tests": [
+    {
+      "name": "deterministic",
+      "status": "passed",
+      "evidence": "https://github.com/Cero-SC/HardwareScope/actions/runs/49423348338/job/152129201921 All five deterministic tests passed. The 2.0.21 updater installed the candidate, preserved settings and relaunched. The local installer upgraded 2.0.21 to 2.0.22 and preserved settings-v2.ini byte for byte. HardwareScope.exe, HardwareScopeUpdater.exe, HardwareScopeSensorService.exe and PresentMon.exe matched the portable ZIP by SHA-256. The service ran and the app was started manually without elevation."
+    },
+    {
+      "name": "production-ui",
+      "status": "passed",
+      "evidence": "https://github.com/Cero-SC/HardwareScope/actions/runs/49423348338/job/152130893092 The external probe opened and closed Settings and verified that the packaged main and settings windows exposed no internal test messages."
+    },
+    {
+      "name": "historical-upgrade",
+      "status": "passed",
+      "evidence": "https://github.com/Cero-SC/HardwareScope/actions/runs/49423348338/job/152130893092 The verified 2.0.12 updater installed the candidate and relaunched. Application, service and updater versions advanced, settings were preserved and the service was running."
+    },
+    {
+      "name": "installer-recovery",
+      "status": "passed",
+      "evidence": "https://github.com/Cero-SC/HardwareScope/actions/runs/49423348338/job/152130893062 The installer rejected a failed runtime prerequisite before replacement. Previous binaries and service registration survived and the service restarted."
+    },
+    {
+      "name": "fps-fixture",
+      "status": "passed",
+      "evidence": "The hidden fixture (PID 31116) was not selected. Another game supplied FPS on PID 13868 during the control and two visible attempts, which were excluded. Two foreground D3D11 runs matched fixture PIDs 35376 and 28596. The passive worker probe saw 23 fresh statistics publications each, 1430 and 1298 fresh intervals, zero lost intervals and final ages of 31 and 15 ms respectively. Both fixture PresentMon processes exited and capture switched back to the other game. Transport only. No idle-channel claim."
+    },
+    {
+      "name": "hardware-reference",
+      "status": "passed",
+      "evidence": "GPU core temperature only. Compared the tagged HardwareScopeNativeGpuProbe using the application NVIDIA provider with independent nvidia-smi readings taken immediately before and after each probe launch on the same RTX 5090. All 10 probe readings (64.1 to 66.1 C) were within 1.58 C of both reference readings (63.32 to 66.01 C), within the normal 2 C temperature tolerance in docs/SECOND_PC_VALIDATION.md. This checks the provider, not the installed display, other sensors or physical calibration."
+    },
+    {
+      "name": "resource-soak",
+      "status": "passed",
+      "durationSeconds": 300.8185758,
+      "evidence": "60 samples per process with game capture active. App PID 33740 and service PID 32560 remained unchanged. Both reported responding at every sample and the service stayed Running. Windows raw process counters normalized across 32 logical processors yielded average CPU of 0.055348% for the app and 0.028404% for the service (0.083753% combined, excluding PresentMon). App private bytes fell by 536576 and service private bytes were unchanged. Handles ranged from 394 to 416 for the app and 190 to 191 for the service. In the final minute the app held 394 handles and the service ranged from 190 to 191. Short desktop measurement with an active game."
+    }
+  ]
+}
